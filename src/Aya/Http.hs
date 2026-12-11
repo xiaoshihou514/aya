@@ -6,6 +6,7 @@ module Aya.Http (
   Http,
   newHttp,
   fetchText,
+  fetchBytes,
   resolveUrl,
 ) where
 
@@ -17,7 +18,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Char (toLower)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding (decodeUtf8With)
+import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Network.HTTP.Client
 import Network.Connection (TLSSettings (..))
@@ -60,23 +61,42 @@ userAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/14
 
 -- | 取一个地址的文本。非 2xx 与网络错误都作为 'Left' 返回。
 fetchText :: Http -> Text -> IO (Either Text Text)
-fetchText (Http manager) address = do
+fetchText http address = do
+  outcome <- fetchRaw http address "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" Nothing
+  case outcome of
+    Left problem -> pure (Left problem)
+    Right (contentType, body) -> Right <$> decodeBody contentType body
+
+-- | 取一个地址的原始字节（例如图片），可带 Referer；最多 @limit@ 字节以内才接受。
+fetchBytes :: Http -> Text -> Maybe Text -> Int -> IO (Either Text BS.ByteString)
+fetchBytes http address referer limit = do
+  outcome <- fetchRaw http address "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8" referer
+  pure case outcome of
+    Left problem -> Left problem
+    Right (_, body)
+      | BS.length body > limit -> Left "文件太大"
+      | otherwise -> Right body
+
+fetchRaw :: Http -> Text -> BS.ByteString -> Maybe Text -> IO (Either Text (Maybe BS.ByteString, BS.ByteString))
+fetchRaw (Http manager) address accept referer = do
   outcome <- try do
     request <- parseRequest (T.unpack address)
     let prepared =
           request
             { requestHeaders =
                 [ (hUserAgent, userAgent)
-                , (hAccept, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                , (hAccept, accept)
                 , (hAcceptLanguage, "zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.7")
                 ]
+                  <> [("Referer", encodeUtf8 r) | Just r <- [referer]]
             }
     response <- httpLbs prepared manager
     let status = statusCode (responseStatus response)
         body = BL.toStrict (responseBody response)
-    if status >= 200 && status < 300
-      then Right <$> decodeBody (lookup hContentType (responseHeaders response)) body
-      else pure (Left ("HTTP " <> T.pack (show status)))
+    pure
+      if status >= 200 && status < 300
+        then Right (lookup hContentType (responseHeaders response), body)
+        else Left ("HTTP " <> T.pack (show status))
   pure case outcome of
     Left (exception :: SomeException) -> Left (describe exception)
     Right result -> result

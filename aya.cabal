@@ -33,6 +33,7 @@ library
     Aya.Config
     Aya.Feed
     Aya.Http
+    Aya.Images
     Aya.Json
     Aya.Llm
     Aya.Log

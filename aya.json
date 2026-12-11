@@ -18,6 +18,7 @@
   "sourcesFile": "sources.json",
   "styleFile": "prompts/写作规范.md",
   "templateFile": "templates/paper.typ",
+  "fetchImages": true,
   "outputDir": "out",
   "windowHours": 24,
   "fetchConcurrency": 24,

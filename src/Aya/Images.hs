@@ -1,0 +1,163 @@
+{- | 配图：从稿件引用的原文网页里找一张图，下载到出版目录的 @images/@，交给排版。
+
+找图的顺序：@og:image@、@twitter:image@，再退到正文里的第一张大图（新华网、人民网等没有
+@og:image@）。同一张图被几篇稿件引用时多半是网站标志，不用。下载后用 ImageMagick 统一转成
+JPEG，长边不超过 1400 像素；宽度不足 400 像素或长宽比过于极端的丢掉。
+
+每个原文地址的结果缓存在 @images/@ 里（文件名是地址的散列），重新排版时不再下载。
+-}
+module Aya.Images (illustrate) where
+
+import Aya.Http (Http, fetchBytes, fetchText, resolveUrl)
+import Aya.Log (say)
+import Aya.Time (dayFromUrl)
+import Data.Time (diffDays)
+import Aya.Paper (Paper (..), PrintedImage (..), PrintedPage (..), PrintedSource (..), Printed (..))
+import Control.Concurrent.Async (forConcurrently)
+import Control.Concurrent.QSem
+import Control.Exception (bracket_)
+import Data.Bits (xor)
+import Data.ByteString qualified as BS
+import Data.Char (ord, toLower)
+import Data.List (isInfixOf)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Word (Word64)
+import Numeric (showHex)
+import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
+import System.Process (readProcessWithExitCode)
+import Text.HTML.TagSoup
+import Text.Read (readMaybe)
+
+-- | 给每版的正式稿件（不含简讯）配图。
+illustrate :: Http -> FilePath -> Paper -> IO Paper
+illustrate http directory paper = do
+  createDirectoryIfMissing True (directory </> "images")
+  semaphore <- newQSem 8
+  let throttled :: forall a. IO a -> IO a
+      throttled = bracket_ (waitQSem semaphore) (signalQSem semaphore)
+      stories = [s | page <- paper.pages, s <- page.stories]
+      pageUrls = concatMap (\s -> map (.url) s.sources) stories
+  -- 先找出每个原文地址的候选图片，用于识别多篇共用的标志图。
+  candidates <- Map.fromList <$> forConcurrently pageUrls \url -> (url,) <$> throttled (findCandidates http url)
+  let usage = Map.fromListWith (+) [(c, 1 :: Int) | cs <- Map.elems candidates, c <- take 1 cs]
+      shared c = Map.findWithDefault 0 c usage > 1
+  pages <- mapM (illustratePage throttled candidates shared) paper.pages
+  let found = length [() | page <- pages, s <- page.stories, Just _ <- [s.image]]
+  say ("配图：" <> tshow found <> " / " <> tshow (length stories) <> " 篇稿件")
+  pure paper{pages}
+ where
+  illustratePage :: (forall a. IO a -> IO a) -> Map.Map Text [Text] -> (Text -> Bool) -> PrintedPage -> IO PrintedPage
+  illustratePage throttled candidates shared page = do
+    stories <- forConcurrently page.stories \story -> do
+      picked <- throttled (pickImage story)
+      pure story{image = picked}
+    pure page{stories}
+   where
+    pickImage story = firstJustM
+      [ tryCandidate source.name source.url candidate
+      | source <- story.sources
+      , candidate <- filter (not . shared) (Map.findWithDefault [] source.url candidates)
+      ]
+  tryCandidate credit pageUrl imageUrl = do
+    let stem = "images" </> hashName (pageUrl <> " " <> imageUrl)
+        final = stem <> ".jpg"
+    cached <- doesFileExist (directory </> final)
+    if cached
+      then dimensions (directory </> final) >>= pure . fmap (accept credit final)
+      else do
+        downloaded <- fetchBytes http imageUrl (Just pageUrl) 12_000_000
+        case downloaded of
+          Left _ -> pure Nothing
+          Right bytes
+            | BS.length bytes < 8000 -> pure Nothing
+            | otherwise -> do
+                let raw = directory </> stem <> ".download"
+                BS.writeFile raw bytes
+                (code, _, _) <- readProcessWithExitCode "magick" [raw <> "[0]", "-auto-orient", "-resize", "1400x1400>", "-strip", "-quality", "82", directory </> final] ""
+                removeFile raw
+                case code of
+                  ExitSuccess -> do
+                    size <- dimensions (directory </> final)
+                    case size of
+                      Just (w, h) | usable w h -> pure (Just (accept credit final (w, h)))
+                      _ -> removeFile (directory </> final) >> pure Nothing
+                  ExitFailure _ -> pure Nothing
+  accept credit file (w, h) = PrintedImage{file = T.pack file, credit, width = w, height = h}
+  usable w h = w >= 400 && h >= 200 && ratio >= 0.6 && ratio <= 2.6
+   where
+    ratio = fromIntegral w / fromIntegral h :: Double
+
+-- | 原文网页里的候选图片地址，按优先级排列。
+findCandidates :: Http -> Text -> IO [Text]
+findCandidates http pageUrl = do
+  page <- fetchText http pageUrl
+  pure case page of
+    Left _ -> []
+    Right html ->
+      take 4 . dedupe . filter (not . generic) $
+        mapMaybe (resolveUrl pageUrl) (metaImages tags) <> filter dated (mapMaybe (resolveUrl pageUrl) (bodyImages tags))
+     where
+      tags = canonicalizeTags (parseTags (T.take 600_000 html))
+ where
+  dedupe = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+  -- 正文里的图只认地址带日期、且与文章日期相差三天以内的，避免取到侧栏和推荐位的图；
+  -- 电子版网站的正文图片是版面缩略图，不取。
+  dated image = case (dayFromUrl pageUrl, dayFromUrl image) of
+    (Just articleDay, Just imageDay) -> not epaper && abs (diffDays articleDay imageDay) <= 3
+    _ -> False
+  epaper = any (`T.isInfixOf` pageUrl) ["paper.people.com.cn", "epaper.gmw.cn", "paper.ce.cn"]
+
+-- | 全站通用的分享图、标志与占位图。
+generic :: Text -> Bool
+generic url = any (`T.isInfixOf` name) markers
+ where
+  name = T.toLower (T.takeWhileEnd (/= '/') (T.takeWhile (/= '?') url))
+  markers = ["logo", "icon", "avatar", "qrcode", "ewm", "share", "banner", "sprite", "blank", "loading", "og_image", "ogimage", "ogp", "pic_fb", "default", "noimage", "placeholder", "fallback"]
+
+metaImages :: [Tag Text] -> [Text]
+metaImages tags =
+  [ content
+  | TagOpen "meta" attributes <- tags
+  , let key = maybe "" T.toLower (lookup "property" attributes <> lookup "name" attributes)
+  , key `elem` ["og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"]
+  , Just content <- [lookup "content" attributes]
+  , not (T.null (T.strip content))
+  ]
+
+-- | 正文里像照片的图片：JPEG、PNG 或 WebP。
+bodyImages :: [Tag Text] -> [Text]
+bodyImages tags =
+  take 3
+    [ src
+    | TagOpen "img" attributes <- tags
+    , Just src <- [lookup "src" attributes <> lookup "data-src" attributes]
+    , let lowered = map toLower (T.unpack src)
+    , any (`isInfixOf` lowered) [".jpg", ".jpeg", ".png", ".webp"]
+    ]
+
+-- | 用 ImageMagick 读出宽高。
+dimensions :: FilePath -> IO (Maybe (Int, Int))
+dimensions path = do
+  (code, out, _) <- readProcessWithExitCode "magick" ["identify", "-format", "%w %h", path] ""
+  pure case (code, words out) of
+    (ExitSuccess, [w, h]) -> (,) <$> readMaybe w <*> readMaybe h
+    _ -> Nothing
+
+-- | FNV-1a 散列，作缓存文件名。
+hashName :: Text -> FilePath
+hashName text = showHex (T.foldl' step 14695981039346656037 text) ""
+ where
+  step :: Word64 -> Char -> Word64
+  step acc c = (acc `xor` fromIntegral (ord c)) * 1099511628211
+
+firstJustM :: [IO (Maybe a)] -> IO (Maybe a)
+firstJustM [] = pure Nothing
+firstJustM (action : rest) = action >>= maybe (firstJustM rest) (pure . Just)
+
+tshow :: (Show a) => a -> Text
+tshow = T.pack . show

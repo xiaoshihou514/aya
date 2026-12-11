@@ -5,6 +5,7 @@
 -}
 module Aya.Paper (
   PrintedSource (..),
+  PrintedImage (..),
   Printed (..),
   PrintedPage (..),
   Paper (..),
@@ -38,6 +39,18 @@ data PrintedSource = PrintedSource
 instance ToJSON PrintedSource where
   toJSON = genericToJSON snakeOptions
 
+-- | 稿件配图：出版目录里的相对路径、图片来源（媒体名）与像素尺寸。
+data PrintedImage = PrintedImage
+  { file :: Text
+  , credit :: Text
+  , width :: Int
+  , height :: Int
+  }
+  deriving stock (Show, Generic)
+
+instance ToJSON PrintedImage where
+  toJSON = genericToJSON snakeOptions
+
 -- | 版面上的一篇稿件。
 data Printed = Printed
   { role :: Text
@@ -50,6 +63,7 @@ data Printed = Printed
   , background :: Maybe Text
   , region :: Text
   , sources :: [PrintedSource]
+  , image :: Maybe PrintedImage
   }
   deriving stock (Show, Generic)
 
@@ -136,6 +150,7 @@ resolve filed items placement = do
       , background = if placement.role == "简讯" then Nothing else orElse placement.background base.background
       , region = base.region
       , sources = mergeByMedia (mapMaybe printedSource refs)
+      , image = Nothing
       }
  where
   orElse (Just x) _ = Just x
@@ -212,6 +227,7 @@ renderMarkdown paper =
     maybe [] (\k -> ["*" <> k <> "*"]) s.kicker
       <> ["### " <> (if s.role == "头条" then "【头条】" else "") <> s.headline]
       <> maybe [] (\sub -> ["**" <> sub <> "**"]) s.subheadline
+      <> maybe [] (\img -> ["", "![图：" <> img.credit <> "](" <> img.file <> ")"]) s.image
       <> ["", "**本报" <> s.dateline <> "综合电**　" <> s.lead, ""]
       <> concatMap (\p -> [p, ""]) s.body
       <> maybe [] (\b -> [b, ""]) s.background

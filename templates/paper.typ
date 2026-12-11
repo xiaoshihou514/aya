@@ -1,8 +1,8 @@
 // 《東亞視界》的版式。数据来自同目录的 paper.json，由 aya 生成。
 // 稿件文字一律以字符串形式放进版面，不当作 Typst 标记解析。
 //
-// 可读性的取舍：内页三栏、行距放宽；每一版在 10.5 到 8.8 磅之间取排得进一页的最大正文字号，
-// 8.8 磅仍排不下就续到下一页。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
+// 可读性的取舍：内页三栏、行距放宽；每一版在 10.5 到 8.6 磅之间取排得进一页的最大正文字号，
+// 8.6 磅仍排不下就续到下一页。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
 // 候补用完仍有空余时，正文再放大到 12 磅以内。
 // 标题字号随正文按比例缩放。
 
@@ -21,7 +21,7 @@
 #let hairline = 0.35pt + rgb("#c4c4c4")
 #let gutter = 6mm
 // 正文字号的候选，从大到小。每一版取排得进一页的最大字号，版面不留大片空白。
-#let body-sizes = range(0, 35).map(i => 10.5pt - i * 0.05pt)
+#let body-sizes = range(0, 39).map(i => 10.5pt - i * 0.05pt)
 
 #let opt(record, key) = record.at(key, default: none)
 
@@ -147,10 +147,19 @@
   source-notes(s)
 }
 
-// 栏内的一篇消息。
-#let story(s, size: 1.6em) = block(width: 100%, breakable: true, {
+// 配图：按给定高度裁切（cover），下方注明来源。
+#let figure-block(img, h) = block(width: 100%, below: 0.6em, {
+  block(width: 100%, height: h, clip: true, image(img.file, width: 100%, height: h, fit: "cover"))
+  v(-0.45em)
+  align(right, text(font: sans, size: 0.68em, fill: muted, "图：" + img.credit))
+})
+
+// 栏内的一篇消息。有配图时，图放在标题之下、电头之前，高度由排版决定。
+#let story(s, size: 1.6em, img-h: none) = block(width: 100%, breakable: true, {
   head(s, size)
   v(0.5em)
+  let img = opt(s, "image")
+  if img != none and img-h != none { figure-block(img, img-h) }
   story-text(s)
 })
 
@@ -161,49 +170,28 @@
   block(width: 100%, height: height / n + 2.4em, columns(n, gutter: gutter, body))
 })
 
-// 估算一篇稿件占的篇幅（字数），用来把稿件分配到各栏。
-#let story-weight(s) = {
-  let background = opt(s, "background")
-  let noted = s.sources.filter(x => x.note != "")
-  (s.headline.len() * 5 + s.lead.len() + s.body.map(x => x.len()).sum(default: 0)
-    + (if background == none { 0 } else { background.len() })
-    + (if s.sources.len() > 1 { noted.slice(0, calc.min(6, noted.len())).map(x => x.note.len() + 30).sum(default: 0) + 60 } else { 60 }) + 150)
-}
-
-// 依次把每一项放进当前最短的一栏，阅读顺序大致从左到右、从上到下。
-#let balance(entries, n, seed: none) = {
-  let cols = range(n).map(_ => ())
-  let heights = range(n).map(_ => 0)
-  // 预置项（例如头版的导读）固定放在最后一栏的顶端。
-  if seed != none {
-    let (weight, body) = seed
-    cols.at(n - 1).push(body)
-    heights.at(n - 1) += weight
-  }
-  for (weight, body) in entries {
-    let shortest = 0
-    for i in range(n) { if heights.at(i) < heights.at(shortest) { shortest = i } }
-    cols.at(shortest).push(body)
-    heights.at(shortest) += weight
-  }
-  cols
-}
-
-// 分好的栏排成网格，栏间是细竖线，同栏稿件之间是细横线。
-#let column-grid(cols) = grid(
-  columns: (1fr,) * cols.len(),
-  column-gutter: 0pt,
-  inset: (x: gutter / 2, y: 0pt),
-  stroke: (x, _) => if x > 0 { (left: hairline) } else { none },
-  ..cols.map(items => items.join({ v(0.9em); line(length: 100%, stroke: hairline); v(0.9em) })),
-)
-
-// 版面头条：标题通栏居中，正文平衡地分栏。
-#let lead-story(s, size, n) = {
+// 版面头条：标题通栏居中；有配图时正文两栏、图占第三栏且与正文等高，没有配图时正文三栏。
+#let lead-story(s, size, show-image: true) = {
   v(6pt)
   head(s, size, centered: true)
   v(8pt)
-  balanced-columns(n, story-text(s))
+  let img = if show-image { opt(s, "image") } else { none }
+  if img == none {
+    balanced-columns(3, story-text(s))
+  } else {
+    layout(region => {
+      let text-width = (region.width - gutter) * 2 / 3
+      let image-width = (region.width - gutter) / 3
+      let body = balanced-columns(2, story-text(s))
+      let text-height = measure(block(width: text-width, body)).height
+      let natural = image-width * img.height / img.width
+      context {
+        let caption = 1.2em.to-absolute()
+        let h = calc.max(calc.min(text-height - caption, image-width * 1.3), calc.min(natural, image-width * 0.6))
+        grid(columns: (2fr, 1fr), column-gutter: gutter, body, figure-block(img, h))
+      }
+    })
+  }
   v(2pt)
   line(length: 100%, stroke: 0.8pt + ink)
   v(8pt)
@@ -277,57 +265,251 @@
   for entry in data.colophon { par(entry) }
 })
 
-// 按实测高度分栏：先量出每篇稿件在栏宽下的高度，再依次放进当前最短的一栏。
-#let measured-grid(bodies, n, seed: none) = layout(size => {
-  let width = size.width / n - gutter
-  let height(body) = measure(block(width: width, body)).height / 1pt + 30
-  let entries = bodies.map(b => (height(b), b))
-  column-grid(balance(entries, n, seed: if seed == none { none } else { (height(seed), seed) }))
-})
+// ---------------------------------------------------------------------------
+// 动态排版
+//
+// 每一栏是一个“可伸缩”的列：先按配图的基本高度量出每篇稿件的实际高度，按高度把稿件分到各栏；
+// 再把各栏撑到同一个目标高度：栏内剩余的空间先分给配图加高（裁切比例变化），还剩下的
+// 平均分到稿件之间的间隔里。这样三栏底部齐平，版面不留大片空白。
+// ---------------------------------------------------------------------------
 
-// 一个版面的内容。头版左边是头条与要闻，右边是导读与评论；内页是本版头条加三栏。
-#let page-content(p, extra: ()) = {
-  let stories = p.stories
-  let rest = stories.slice(calc.min(1, stories.len()))
-  if p.number == 1 {
-    masthead
-    if stories.len() > 0 { lead-story(stories.first(), 3.4em, 3) }
-    // 头版：要闻三栏，导读放在第三栏顶端；底部是通栏的东亚时评。
-    measured-grid(rest.map(s => story(s, size: 1.7em)), 3, seed: index-box)
-    commentary-box
-    briefs-block(p.briefs + extra, 3)
+#let divider-gap = 0.9em
+
+// 在指定正文字号下的内容。测量必须把字号写在被测内容里面。
+#let at-size(size, body) = { set text(size: size); body }
+
+// 一项栏内内容：实际高度（磅）、可加高的余量（磅）、按加高量生成内容的函数。
+#let story-entry(s, head-size, width, size, ratio) = {
+  let img = opt(s, "image")
+  if img == none or ratio == 0 {
+    let body = at-size(size, story(s, size: head-size))
+    (height: measure(block(width: width, body)).height / 1pt, grow: 0, make: _ => body)
   } else {
-    if stories.len() > 0 { lead-story(stories.first(), 2.6em, 3) }
-    if rest.len() > 0 { measured-grid(rest.map(s => story(s)), 3) }
-    briefs-block(p.briefs + extra, 3)
-    if p.number == data.pages.len() { colophon }
+    let natural = width * img.height / img.width
+    let base = calc.min(natural, width * ratio)
+    let ceiling = width * 0.9
+    (
+      height: measure(block(width: width, at-size(size, story(s, size: head-size, img-h: base)))).height / 1pt,
+      grow: calc.max(0pt, ceiling - base) / 1pt,
+      make: add => at-size(size, story(s, size: head-size, img-h: base + add * 1pt)),
+    )
   }
 }
 
-// 每一版尽量排在一页里：正文从 10 磅试排，放不下就逐级缩到 8.8 磅；仍放不下就续到下一页。
+#let fixed-entry(body, width, size) = {
+  let sized = at-size(size, body)
+  (height: measure(block(width: width, sized)).height / 1pt, grow: 0, make: _ => sized)
+}
+
+// 一种分栏方案下各栏的高度与可伸缩余量。预置项（头版导读）固定在最后一栏的顶端。
+#let column-stats(assign, entries, n, gap, seed) = {
+  let heights = range(n).map(_ => 0)
+  let grows = range(n).map(_ => 0)
+  let counts = range(n).map(_ => 0)
+  if seed != none {
+    heights.at(n - 1) += seed.height
+    counts.at(n - 1) += 1
+  }
+  for (i, e) in entries.enumerate() {
+    let c = assign.at(i)
+    if counts.at(c) > 0 { heights.at(c) += gap }
+    heights.at(c) += e.height
+    grows.at(c) += e.grow
+    counts.at(c) += 1
+  }
+  (heights: heights, grows: grows)
+}
+
+// 方案的代价：超出目标高度的部分重罚；其余是各栏连配图加高也填不满的空余之和。
+#let layout-cost(stats, target) = {
+  let cost = 0
+  for (h, g) in stats.heights.zip(stats.grows) {
+    if h > target { cost += 1000 * (h - target) } else { cost += calc.max(0, target - h - g) }
+  }
+  cost + 0.001 * calc.max(..stats.heights)
+}
+
+// 分栏：先按高度贪心放进最短的一栏，再反复尝试移动一篇或交换两篇，直到代价不再下降。
+// 栏内保持原来的先后顺序。
+#let arrange(entries, n, gap, target, seed: none) = {
+  let k = entries.len()
+  let assign = ()
+  let heights = range(n).map(_ => 0)
+  if seed != none { heights.at(n - 1) += seed.height }
+  for e in entries {
+    let shortest = 0
+    for i in range(n) { if heights.at(i) < heights.at(shortest) { shortest = i } }
+    assign.push(shortest)
+    heights.at(shortest) += e.height + gap
+  }
+  let cost-of(a) = layout-cost(column-stats(a, entries, n, gap, seed), target)
+  let best = cost-of(assign)
+  let rounds = 0
+  let improved = true
+  while improved and rounds < 20 {
+    improved = false
+    rounds += 1
+    for i in range(k) {
+      for c in range(n) {
+        if c != assign.at(i) {
+          let candidate = assign
+          candidate.at(i) = c
+          let cost = cost-of(candidate)
+          if cost < best - 0.01 { assign = candidate; best = cost; improved = true }
+        }
+      }
+    }
+    for i in range(k) {
+      for j in range(i + 1, k) {
+        if assign.at(i) != assign.at(j) {
+          let candidate = assign
+          candidate.at(i) = assign.at(j)
+          candidate.at(j) = assign.at(i)
+          let cost = cost-of(candidate)
+          if cost < best - 0.01 { assign = candidate; best = cost; improved = true }
+        }
+      }
+    }
+  }
+  let cols = range(n).map(c => {
+    let items = if seed != none and c == n - 1 { (seed,) } else { () }
+    items + entries.enumerate().filter(((i, _)) => assign.at(i) == c).map(((_, e)) => e)
+  })
+  let stats = column-stats(assign, entries, n, gap, seed)
+  (cols: cols, heights: stats.heights)
+}
+
+// 各栏的计划：栏宽 = 版宽 / 栏数 − 栏间距。
+#let plan-columns(parts, n, region-width, size, ratio, keep, target) = {
+  let width = region-width / n - gutter
+  let gap = measure(block(width: width, at-size(size, { v(divider-gap); line(length: 100%, stroke: hairline); v(divider-gap) }))).height / 1pt
+  let seed = if parts.seed == none { none } else { fixed-entry(parts.seed, width, size) }
+  let entries = parts.stories.enumerate().map(((i, s)) => story-entry(s, parts.head-size, width, size, if i < keep { ratio } else { 0 }))
+  let plan = arrange(entries, n, gap, target, seed: seed)
+  (cols: plan.cols, heights: plan.heights, natural: calc.max(0, ..plan.heights))
+}
+
+// 按目标高度排出各栏：先加高配图，余下的平均分到稿件间隔。
+#let render-columns(plan, target, size) = {
+  let cells = plan.cols.zip(plan.heights).map(((col, height)) => {
+    let spare = calc.max(0, target - height)
+    let growable = col.filter(e => e.grow > 0)
+    let share = if growable.len() > 0 { spare / growable.len() } else { 0 }
+    block(height: target * 1pt, width: 100%, at-size(size, {
+      for (i, e) in col.enumerate() {
+        (e.make)(calc.min(e.grow, share))
+        if i < col.len() - 1 {
+          v(divider-gap)
+          v(1fr)
+          line(length: 100%, stroke: hairline)
+          v(1fr)
+          v(divider-gap)
+        }
+      }
+    }))
+  })
+  grid(
+    columns: (1fr,) * cells.len(),
+    column-gutter: 0pt,
+    inset: (x: gutter / 2, y: 0pt),
+    stroke: (x, _) => if x > 0 { (left: hairline) } else { none },
+    ..cells,
+  )
+}
+
+// 一版的组成：栏上方（报头、版面头条）、栏内稿件、栏下方（评论、简讯、本期说明）。
+#let page-parts(p, extra, lead-image: true) = {
+  let stories = p.stories
+  let rest = stories.slice(calc.min(1, stories.len()))
+  if p.number == 1 {
+    (
+      top: { masthead; if stories.len() > 0 { lead-story(stories.first(), 3.4em, show-image: lead-image) } },
+      stories: rest,
+      head-size: 1.7em,
+      seed: index-box,
+      bottom: block(width: 100%, inset: (top: 1em), { commentary-box; briefs-block(p.briefs + extra, 3) }),
+    )
+  } else {
+    (
+      top: { if stories.len() > 0 { lead-story(stories.first(), 2.6em, show-image: lead-image) } },
+      stories: rest,
+      head-size: 1.6em,
+      seed: none,
+      bottom: block(width: 100%, inset: (top: 1em), { briefs-block(p.briefs + extra, 3); if p.number == data.pages.len() { colophon } }),
+    )
+  }
+}
+
+// 二分查找：候选从大到小排列，条件对较小的值成立；返回满足条件的最大候选。
+#let largest-fitting(candidates, fits) = {
+  if candidates.len() == 0 { return none }
+  if fits(candidates.first()) { return candidates.first() }
+  if not fits(candidates.last()) { return none }
+  let lo = 0
+  let hi = candidates.len() - 1
+  while hi - lo > 1 {
+    let mid = calc.quo(lo + hi, 2)
+    if fits(candidates.at(mid)) { hi = mid } else { lo = mid }
+  }
+  candidates.at(hi)
+}
+
 #let render-page(p) = {
   [#metadata((board: p.board, number: p.number)) <board>]
   layout(region => {
-    let height(size, extra) = measure(block(width: region.width, {
-      set text(size: size)
-      page-content(p, extra: extra)
-    })).height
-    let chosen = body-sizes.find(size => height(size, ()) <= region.height)
-    let size = if chosen == none { body-sizes.last() } else { chosen }
-    // 字号已到上限仍有空余时，补进尽量多的候补简讯。
+    // 在给定字号与补入的简讯下，量出栏上方、栏下方与各栏的自然高度。
+    let limit = region.height / 1pt - 2
+    let measure-page(size, extra, config) = {
+      let parts = page-parts(p, extra, lead-image: config.lead)
+      let top = measure(block(width: region.width, at-size(size, parts.top))).height / 1pt
+      let bottom = measure(block(width: region.width, at-size(size, parts.bottom))).height / 1pt
+      let plan = plan-columns(parts, 3, region.width, size, config.ratio, config.keep, limit - top - bottom)
+      (parts: parts, top: top, bottom: bottom, plan: plan, total: top + bottom + plan.natural)
+    }
     let reserve = p.at("reserve", default: ())
-    let count = if chosen == body-sizes.first() {
-      let fitting = range(reserve.len(), 0, step: -1).find(k => height(size, reserve.slice(0, k)) <= region.height)
-      if fitting == none { 0 } else { fitting }
-    } else { 0 }
+    // 零、配图的退让顺序：先依次缩小栏内配图（0.62、0.5、0.4 倍栏宽），再从最次要的稿件起逐篇拿掉，
+    // 最后拿掉版面头条的配图。取第一个能让正文排到 9.4 磅以上的方案。
+    let n = p.stories.len()
+    let configs = (
+      (0.62, 0.5, 0.4).map(r => (ratio: r, keep: n, lead: true))
+        + range(n - 1, -1, step: -1).map(k => (ratio: 0.4, keep: k, lead: true))
+        + ((ratio: 0, keep: 0, lead: false),)
+    )
+    // 版面头条的配图比字号重要：9.4 磅排不下时，允许正文降到 8.6 磅以保住它。
+    let config = configs.find(c => measure-page(9.4pt, (), c).total <= limit)
+    if config == none or not config.lead {
+      let keeping = configs.filter(c => c.lead).find(c => measure-page(body-sizes.last(), (), c).total <= limit)
+      if keeping != none { config = keeping }
+    }
+    if config == none { config = configs.last() }
+    let fits(size, extra) = measure-page(size, extra, config).total <= limit
+    // 一、正文取 10.5 到 8.6 磅之间排得下的最大字号。
+    let chosen = largest-fitting(body-sizes, s => fits(s, ()))
+    let size = if chosen == none { body-sizes.last() } else { chosen }
+    // 二、字号到上限仍有空余时，补进尽量多的候补简讯。
+    let count = 0
+    if chosen == body-sizes.first() and reserve.len() > 0 {
+      let k = largest-fitting(range(reserve.len(), 0, step: -1), k => fits(size, reserve.slice(0, k)))
+      if k != none { count = k }
+    }
     let extra = reserve.slice(0, count)
-    // 候补全部补进仍有空余时，再把正文放大到 12 磅以内，取排得下的最大字号。
-    let final = if chosen == body-sizes.first() and count == reserve.len() {
-      let larger = range(0, 30).map(i => 12pt - i * 0.05pt).find(s => height(s, extra) <= region.height)
-      if larger == none { size } else { larger }
-    } else { size }
-    set text(size: final)
-    page-content(p, extra: extra)
+    // 三、候补用完仍有空余时，正文放大到 12 磅以内。
+    if chosen == body-sizes.first() and count == reserve.len() {
+      let larger = largest-fitting(range(0, 30).map(i => 12pt - i * 0.05pt), s => fits(s, extra))
+      if larger != none { size = larger }
+    }
+    // 四、按选定的字号排版，各栏撑满剩下的高度。
+    let m = measure-page(size, extra, config)
+    let target = calc.max(m.plan.natural, limit - m.top - m.bottom)
+    // 三块用 stack 无间距地叠起来，与分别测量的高度一致。
+    stack(
+      dir: ttb,
+      spacing: 0pt,
+      block(width: 100%, at-size(size, m.parts.top)),
+      if m.plan.cols.any(c => c.len() > 0) { render-columns(m.plan, target, size) },
+      block(width: 100%, at-size(size, m.parts.bottom)),
+    )
+    [#metadata((board: p.board, size: repr(size), ratio: config.ratio, keep: config.keep, lead: config.lead, extra: count, natural: m.total, limit: limit)) <fill>]
   })
 }
 

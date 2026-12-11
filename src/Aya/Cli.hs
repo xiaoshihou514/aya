@@ -6,6 +6,7 @@ import Aya.Article (newReader)
 import Aya.Collect (Collection (..), SourceStat (..), collect)
 import Aya.Config
 import Aya.Http (newHttp)
+import Aya.Images (illustrate)
 import Aya.Llm
 import Aya.Paper
 import Aya.Types (Filed (..), Item (..), Layout (..), Ring (..))
@@ -180,7 +181,7 @@ publish config directory result deskReports editorReport = do
         Just published -> (published, False)
         Nothing -> (fallbackLayout filed, True)
   finishedAt <- getCurrentTime
-  let paper =
+  let unillustrated =
         Paper
           { masthead = "東亞視界"
           , subtitle = "幻想乡新闻社 出版"
@@ -192,6 +193,12 @@ publish config directory result deskReports editorReport = do
           , colophon = colophonLines result deskReports editorReport usedFallback finishedAt
           }
       markdownPath = directory </> "report.md"
+  paper <-
+    if config.fetchImages
+      then do
+        http <- newHttp
+        illustrate http directory unillustrated
+      else pure unillustrated
   TIO.writeFile markdownPath (renderMarkdown paper)
   TIO.putStrLn ("日报已写入 " <> T.pack markdownPath)
   typeset <- typesetPaper config.templateFile directory paper

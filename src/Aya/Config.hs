@@ -19,6 +19,8 @@ data Config = Config
   , styleFile :: FilePath
   -- ^ 写作规范，放进编辑的系统提示词。
   , templateFile :: FilePath
+  , fetchImages :: Bool
+  -- ^ 是否从原文网页取配图。
   -- ^ Typst 报纸模板。
   , outputDir :: FilePath
   -- ^ 每期的产物放在它下面以日期命名的目录里。
