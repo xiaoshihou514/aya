@@ -11,7 +11,7 @@ import Aya.Paper
 import Aya.Types (Filed (..), Item (..), Layout (..), Ring (..))
 import Aya.Typst (typesetPaper)
 import Control.Monad (forM, unless, when)
-import Data.Aeson (ToJSON, eitherDecodeFileStrict)
+import Data.Aeson (FromJSON, ToJSON, eitherDecodeFileStrict)
 import Data.IORef (newIORef)
 import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.ByteString.Lazy qualified as BL
@@ -37,6 +37,7 @@ data Command
   = Collect
   | Run RunOptions
   | Smoke (Maybe Text)
+  | Render FilePath
 
 data RunOptions = RunOptions
   { collectionFile :: Maybe FilePath
@@ -64,13 +65,14 @@ parser =
       <*> hsubparser
         ( command "collect" (info (pure Collect) (progDesc "只采集，写出 collection.json"))
             <> command "run" (info (Run <$> runOptions) (progDesc "采集并出报（可复用已有的采集结果）"))
+            <> command "render" (info (Render <$> strArgument (metavar "目录")) (progDesc "用目录里已有的 collection.json、desks.json、editor.json 重新排版，不调用模型"))
             <> command "smoke" (info (Smoke <$> optional (strArgument (metavar "模型"))) (progDesc "用一次工具调用检查模型接入"))
         )
   runOptions =
     RunOptions
       <$> optional (strOption (long "collection" <> metavar "文件" <> help "复用已有的 collection.json，不再采集"))
       <*> optional (strOption (long "desks" <> metavar "文件" <> help "复用已有的 desks.json，只重跑主编（需同时给出 --collection）"))
-      <*> optional (strOption (long "model" <> metavar "模型" <> help "覆盖配置里的主模型"))
+      <*> optional (strOption (long "model" <> metavar "模型" <> help "覆盖配置里的主模型，写成“提供商:模型”"))
       <*> optional (strOption (long "fallback" <> metavar "模型" <> help "覆盖配置里的备用模型"))
       <*> switch (long "no-fallback" <> help "不使用备用模型")
       <*> many (strOption (long "desk" <> metavar "分区" <> help "只运行这些分区（可重复），用于调试"))
@@ -85,6 +87,13 @@ runCli = do
       summarize result
     Smoke identifier -> smoke config identifier
     Run runOpts -> runEdition config runOpts
+    Render directory -> do
+      let load :: (FromJSON a) => FilePath -> IO a
+          load name = eitherDecodeFileStrict (directory </> name) >>= either (fail . ((name <> "：") <>)) pure
+      result <- load "collection.json"
+      deskReports <- load "desks.json"
+      editorReport <- load "editor.json"
+      publish config directory result deskReports editorReport
 
 -- | 采集并写出到当天的目录。
 collectNow :: Config -> IO Collection
@@ -157,20 +166,29 @@ runEdition baseConfig runOpts = do
       pure reports
   editorReport <- runEditor env deskReports
   writeJson (directory </> "editor.json") editorReport
-  let filed = concatMap (.stories) deskReports
+  publish config directory result deskReports editorReport
+ where
+  deskOrder name = length (takeWhile (\d -> d.deskName /= name) desks)
+
+
+-- | 由采集结果、分区稿件与主编编排出版：Markdown 与 Typst 报纸。
+publish :: Config -> FilePath -> Collection -> [DeskReport] -> EditorReport -> IO ()
+publish config directory result deskReports editorReport = do
+  let itemsById = Map.fromList [(item.itemId, item) | item <- result.items <> result.outerRest]
+      filed = concatMap (.stories) deskReports
       (layout, usedFallback) = case editorReport.layout of
         Just published -> (published, False)
         Nothing -> (fallbackLayout filed, True)
   finishedAt <- getCurrentTime
   let paper =
         Paper
-          { masthead = "文々。新聞"
-          , subtitle = "东亚版"
+          { masthead = "東亞視界"
+          , subtitle = "文々。新聞社 出版"
           , dateText = longDate result.editionDay
           , editor = "射命丸文"
           , commentaryTitle = layout.commentaryTitle
           , commentary = layout.commentary
-          , pages = resolvePages (Map.fromList [(f.storyId, f) | f <- filed]) env.itemsById layout
+          , pages = resolvePages (Map.fromList [(f.storyId, f) | f <- filed]) itemsById layout
           , colophon = colophonLines result deskReports editorReport usedFallback finishedAt
           }
       markdownPath = directory </> "report.md"
@@ -180,8 +198,6 @@ runEdition baseConfig runOpts = do
   case typeset of
     Right pdf -> TIO.putStrLn ("报纸版式已写入 " <> T.pack pdf)
     Left problem -> TIO.putStrLn problem
- where
-  deskOrder name = length (takeWhile (\d -> d.deskName /= name) desks)
 
 resolveModel :: Llm -> Text -> IO (Text, LMo.Model)
 resolveModel llm identifier =
@@ -212,6 +228,7 @@ smoke config identifier = do
               L.emptyInitialState
                 { L.initialModel = Just model
                 , L.initialSystemPrompt = Just "你是简洁的助手。"
+                , L.initialThinkingLevel = Just llm.thinking
                 , L.initialTools = Just [tool]
                 }
           }

@@ -114,7 +114,7 @@ resolve filed items placement = do
       , body = if placement.role == "简讯" then [] else fromMaybe base.body placement.body
       , background = if placement.role == "简讯" then Nothing else orElse placement.background base.background
       , region = base.region
-      , sources = mapMaybe printedSource refs
+      , sources = mergeByMedia (mapMaybe printedSource refs)
       }
  where
   orElse (Just x) _ = Just x
@@ -122,6 +122,21 @@ resolve filed items placement = do
   printedSource ref = do
     item <- Map.lookup ref.itemId items
     pure PrintedSource{name = item.sourceName, title = item.title, url = item.url, note = ref.note}
+
+-- | 同一家媒体的几条报道合并成一条：链接取第一条，说法用分号连起来。
+mergeByMedia :: [PrintedSource] -> [PrintedSource]
+mergeByMedia sources =
+  [ PrintedSource
+      { name = first.name
+      , title = first.title
+      , url = first.url
+      , note = T.intercalate "；" (filter (not . T.null) (nubOrdText [x.note | x <- sources, x.name == first.name]))
+      }
+  | first <- firstOfEach sources
+  ]
+ where
+  firstOfEach = foldr (\x acc -> x : filter (\y -> y.name /= x.name) acc) []
+  nubOrdText = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
 
 safeHead :: [a] -> Maybe a
 safeHead (x : _) = Just x
@@ -157,9 +172,9 @@ fallbackLayout filed =
 renderMarkdown :: Paper -> Text
 renderMarkdown paper =
   T.unlines $
-    [ "# " <> paper.masthead <> " · " <> paper.subtitle
+    [ "# " <> paper.masthead
     , ""
-    , "**" <> paper.dateText <> "** · 主编：" <> paper.editor
+    , "**" <> paper.dateText <> "** · " <> paper.subtitle <> " · 主编：" <> paper.editor
     , ""
     ]
       <> concatMap page paper.pages
@@ -182,10 +197,10 @@ renderMarkdown paper =
       <> sourceLines s
       <> [""]
   brief s = ["- **" <> s.headline <> "**　" <> s.lead <> " " <> T.intercalate " " [link src | src <- s.sources]] <> [""]
-  sourceLines s =
-    [ "> **" <> src.name <> "**：" <> (if T.null src.note then "" else src.note <> " ") <> link src
-    | src <- s.sources
-    ]
+  sourceLines s
+    | length s.sources > 1 =
+        ["> **各方说法**"] <> ["> **" <> src.name <> "**：" <> (if T.null src.note then "" else src.note <> " ") <> link src | src <- s.sources]
+    | otherwise = ["> 来源：" <> T.intercalate "　" ["**" <> src.name <> "** " <> link src | src <- s.sources]]
   link src = "[" <> escape src.title <> "](" <> src.url <> ")"
   escape = T.replace "[" "［" . T.replace "]" "］"
 

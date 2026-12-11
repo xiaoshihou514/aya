@@ -139,6 +139,9 @@ data EditorReport = EditorReport
 instance ToJSON EditorReport where
   toJSON = genericToJSON fieldOptions
 
+instance FromJSON EditorReport where
+  parseJSON = genericParseJSON fieldOptions
+
 --------------------------------------------------------------------------------
 -- 分区编辑
 --------------------------------------------------------------------------------
@@ -204,7 +207,7 @@ deskSystemPrompt env desk =
     , "1. 判断新闻价值：重要性（影响范围与程度）、时效性、显著性（涉及的国家、机构、人物）。体育、娱乐、天气、一般社会案件，除非影响重大，否则不选。"
     , "2. 一个事件写一篇稿件。几家媒体报道同一事件时写成综合消息，sources 里列出每家媒体的条目编号，note 用一句话写这家媒体的角度、口径或独有信息。"
     , "3. 重要的事件写成消息（kind 为“消息”），主体 1 到 3 段；次要但值得一提的写成简讯（kind 为“简讯”），只写导语，不写主体和背景。"
-    , "4. importance 取 1 到 5：5 是影响整个地区或国际格局的大事，1 是地方小事。"
+    , "4. importance 取 1 到 5，按对整个东亚的影响打分，而不是按在本分区里的相对位置：5 只给影响整个东亚或牵动大国关系的事（例如大国首脑会晤、地区性军事危机、重大贸易与制裁措施），一个分区一般最多一两篇；4 是对一国全局有重大影响的事；3 是值得报道的一般要闻；2、1 是次要新闻。"
     , "5. board 填建议的版面：" <> T.intercalate "、" (deskBoards desk) <> "。region 填涉及的国家或地区，例如“日本”“韩国”“朝鲜”“中国香港”“台湾”。"
     , "6. 标题含义不明、或事件重要但细节不足时，用 read_article 细读正文，最多 " <> tshow env.config.deskReadBudget <> " 次，可以一次同时读几篇。读够了就交稿。"
     , "7. 最后调用一次 submit_stories，交 6 到 15 篇稿件，按重要性从高到低排列。"
@@ -290,10 +293,10 @@ editorSystemPrompt env =
       <> ["- " <> name <> "：" <> duty | (name, duty) <- boards]
       <> [ ""
          , "编排规则："
-         , "1. 要闻版：第一篇是全报头条（role 为“头条”），选今天全区影响最大的事件；再放 3 到 5 篇重要新闻。全报只有一篇头条。"
-         , "2. 其余各版按分工编排，不按地区；同一版里来自不同地区的稿件按重要性排列，第一篇是本版头条。每版 4 到 12 篇，其中次要的用 role“简讯”。"
+         , "1. 要闻版：第一篇是全报头条（role 为“头条”），再放 3 到 5 篇重要新闻。全报只有一篇头条。各分区的重要性是各自打的分，不能跨分区直接比较；头条要比较各事件对整个东亚的影响：牵动大国关系、地区安全格局或多国经济的事件优先于一国内部的人事与程序，即使后者在本国很重要。"
+         , "2. 其余各版按分工编排，不按地区；同一版里来自不同地区的稿件按重要性排列，第一篇是本版头条，role 也写“头条”。每版 4 到 12 篇，其中次要的用 role“简讯”。"
          , "3. 国际视野版放外部视角的稿件。上了要闻版的稿件不再在其他版重复。"
-         , "4. 不同分区写的同一事件要合并：refs 列出全部稿件编号，并写出合并后的主题、导语、主体，综合各方的说法。"
+         , "4. 不同分区写的同一事件要合并：refs 列出全部稿件编号，把最完整的一篇放在最前面。最好写出合并后的主题、导语、主体，综合各方的说法；不写时，排版用第一篇的正文并合并全部来源。"
          , "5. 重要性在 4 以上的稿件必须全部用上（可以合并）；重要性 3 以上的至少用七成；其余视版面安排为简讯或舍弃。"
          , "6. 标题、电头、导语、主体不合规范时可以改写，给出改写后的字段；不改的字段省略。要看稿件全文用 view_story。"
          , "7. 需要补充其他媒体（包括没有进入分区的外国媒体）的报道时，用 search_items 查找，放进 extra_sources；必要时用 read_article 核实，最多 " <> tshow env.config.editorReadBudget <> " 次。"
@@ -499,11 +502,12 @@ publishTool items filedMap slot =
     "publish_edition"
     "提交整期编排与评论。只调用一次；没有通过检查时会返回问题清单，改正后重新提交。"
     (L.jsonParams layoutSchema)
-    \_ layout _ _ ->
+    \_ submitted _ _ -> do
+      let (layout, fixes) = normalizeLayout filedMap submitted
       case layoutProblems items filedMap layout of
         [] -> do
           writeIORef slot (Just layout)
-          pure (stopResult "已交版。")
+          pure (stopResult ("已交版。" <> (if null fixes then "" else "程序自动作了以下调整：\n" <> T.unlines (map ("- " <>) fixes))))
         problems -> pure (problemsResult problems)
  where
   placementSchema =
@@ -538,31 +542,81 @@ publishTool items filedMap slot =
         )
       ]
 
--- | 整期编排的问题。
+-- | 整期编排里必须由主编改正的问题。机械性的问题由 'normalizeLayout' 自动处理。
 layoutProblems :: Set.Set Text -> Map.Map Text Filed -> Layout -> [Text]
 layoutProblems items filedMap layout =
-  [ "稿件编号不存在：" <> r | r <- allRefs, not (Map.member r filedMap) ]
-    <> [ "稿件 " <> r <> " 被安排了不止一次" | (r, n) <- Map.toList (Map.fromListWith (+) [(r, 1 :: Int) | r <- allRefs]), n > 1 ]
+  [ "稿件编号不存在：" <> r | r <- concatMap (.refs) placements, not (Map.member r filedMap) ]
     <> [ "补充来源的条目编号不存在：" <> ref.itemId | p <- placements, ref <- fromMaybe [] p.extraSources, not (Set.member ref.itemId items) ]
-    <> [ "合并 " <> T.intercalate "、" p.refs <> " 时必须写出 headline、lead 与 body" | p <- placements, length p.refs > 1, isNothing p.headline || isNothing p.lead || isNothing p.body ]
-    <> [ "全报应有且只有一篇头条，现在有 " <> tshow n <> " 篇" | let n = length [() | p <- placements, p.role == "头条"], n /= 1 ]
-    <> [ "头条应是要闻版的第一篇" | not frontLeads ]
+    <> [ "缺少要闻版" | null front ]
+    <> [ "要闻版的第一篇应是全报头条（role 为“头条”）" | page <- take 1 front, not (startsWithLead page) ]
     <> [ "版面 " <> b <> " 出现了不止一次" | (b, n) <- Map.toList (Map.fromListWith (+) [(page.board, 1 :: Int) | page <- layout.pages]), n > 1 ]
-    <> [ "以下重要性 4 以上的稿件没有安排，请编进合适的版面（可以合并）：" <> T.intercalate "、" missing | not (null missing) ]
-    <> [ "重要性 3 以上的稿件共 " <> tshow (length important) <> " 篇，只用了 " <> tshow used <> " 篇，至少要用 " <> tshow required <> " 篇"
-       | used < required
-       ]
  where
   placements = concatMap (.stories) layout.pages
-  allRefs = concatMap (.refs) placements
-  placedSet = Set.fromList allRefs
-  important = [f.storyId | f <- Map.elems filedMap, f.story.importance >= 3]
-  missing = [f.storyId | f <- Map.elems filedMap, f.story.importance >= 4, not (Set.member f.storyId placedSet)]
-  used = length (filter (`Set.member` placedSet) important)
+  front = [page | page <- layout.pages, page.board == "要闻"]
+  startsWithLead page = case page.stories of
+    first : _ -> first.role == "头条"
+    [] -> False
+
+{- | 自动处理编排里的机械性问题，返回调整后的编排与调整说明：
+
+* 同一篇稿件安排了几次，只保留第一次；
+* 各版只有第一篇可以是“头条”（本版头条），其余的“头条”改为“消息”；
+* 重要性 4 以上却没有安排的稿件，补进它建议的版面；
+* 重要性 3 以上的稿件用了不到七成时，按重要性补成简讯。
+
+合并稿件没有写出合并后的正文时，排版直接用第一篇引用稿件的正文，并合并全部来源。
+-}
+normalizeLayout :: Map.Map Text Filed -> Layout -> (Layout, [Text])
+normalizeLayout filedMap layout =
+  (layout{pages = appended}, map ("去掉重复安排的稿件 " <>) duplicates <> demotions <> map describe additions)
+ where
+  (deduped, duplicates) = dedupePages Set.empty layout.pages
+  dedupePages _ [] = ([], [])
+  dedupePages seen (page : rest) =
+    let (kept, seen', dropped) = foldl step ([], seen, []) page.stories
+        step (acc, known, gone) placement =
+          let fresh = filter (\r -> not (Set.member r known)) placement.refs
+              repeated = filter (`Set.member` known) placement.refs
+           in if null fresh
+                then (acc, known, gone <> repeated)
+                else (acc <> [placement{refs = fresh}], foldr Set.insert known fresh, gone <> repeated)
+        (pages', more) = dedupePages seen' rest
+     in (Page{board = page.board, stories = demote kept} : pages', dropped <> more)
+  demote placements = zipWith (\i pl -> if i > (0 :: Int) && pl.role == "头条" then pl{role = "消息"} else pl) [0 ..] placements
+  demotions =
+    [ "版面 " <> page.board <> " 里第一篇之外的“头条”改为“消息”"
+    | page <- layout.pages
+    , any ((== "头条") . (.role)) (drop 1 page.stories)
+    ]
+  placed = Set.fromList (concatMap (.refs) (concatMap (.stories) deduped))
+  unplaced = sortOn (\f -> Down f.story.importance) [f | f <- Map.elems filedMap, not (Set.member f.storyId placed)]
+  important = [f | f <- Map.elems filedMap, f.story.importance >= 3]
   required = (length important * 7 + 9) `div` 10
-  frontLeads = case [page | page <- layout.pages, page.board == "要闻"] of
-    page : _ | first : _ <- page.stories -> first.role == "头条"
-    _ -> False
+  usedImportant = length [() | f <- important, Set.member f.storyId placed]
+  mustAdd = [f | f <- unplaced, f.story.importance >= 4]
+  topUp = take (max 0 (required - usedImportant - length mustAdd)) [f | f <- unplaced, f.story.importance == 3]
+  additions = [(f, "消息") | f <- mustAdd] <> [(f, "简讯") | f <- topUp]
+  describe (f, role) = "把 " <> f.storyId <> "（" <> f.story.headline <> "）作为" <> role <> "补进" <> targetBoard f
+  targetBoard f = if f.story.board `elem` map fst boards && f.story.board /= "要闻" then f.story.board else "时政外交"
+  appended = foldl addTo (ensureBoards deduped) additions
+  ensureBoards pages = pages <> [Page{board = name, stories = []} | (name, _) <- boards, name `notElem` map (.board) pages, any ((== name) . targetBoard . fst) additions]
+  addTo pages (f, role) =
+    [ if page.board == targetBoard f then Page{board = page.board, stories = page.stories <> [simplePlacement f role]} else page
+    | page <- pages
+    ]
+  simplePlacement f role =
+    Placement
+      { refs = [f.storyId]
+      , role
+      , kicker = Nothing
+      , headline = Nothing
+      , subheadline = Nothing
+      , dateline = Nothing
+      , lead = Nothing
+      , body = Nothing
+      , background = Nothing
+      , extraSources = Nothing
+      }
 
 --------------------------------------------------------------------------------
 -- 运行智能体
@@ -623,6 +677,7 @@ runAgent env label (name, model) system tools prompt nudge slot = do
                 { L.initialSystemPrompt = Just system
                 , L.initialModel = Just model
                 , L.initialTools = Just tools
+                , L.initialThinkingLevel = Just env.access.thinking
                 }
           }
   agent <- L.newAgent options

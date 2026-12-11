@@ -1,13 +1,19 @@
 {
   "llm": {
-    "baseUrl": "http://127.0.0.1:10100/v1",
-    "providerId": "local-proxy",
-    "primaryModel": "cursor/grok-4.7",
-    "fallbackModel": "gpt-5.6-luna",
-    "contextWindow": 200000,
-    "maxTokens": 16000,
+    "proxies": [
+      {
+        "id": "local-proxy",
+        "baseUrl": "http://127.0.0.1:10100/v1",
+        "models": ["cursor/grok-4.7", "gpt-5.6-luna"],
+        "contextWindow": 200000
+      }
+    ],
+    "primaryModel": "google:gemini-4-hydrogen",
+    "fallbackModel": "local-proxy:gpt-5.6-luna",
+    "thinkingLevel": "low",
+    "maxTokens": 24000,
     "timeoutMs": 300000,
-    "maxRetries": 2
+    "maxRetries": 3
   },
   "sourcesFile": "sources.json",
   "styleFile": "prompts/写作规范.md",
