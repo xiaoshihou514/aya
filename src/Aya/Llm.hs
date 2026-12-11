@@ -11,10 +11,11 @@ module Aya.Llm (
   Llm (..),
   newLlm,
   lookupModel,
+  parseThinking,
   modelRefs,
 ) where
 
-import Aya.Json (fieldOptions)
+import Aya.Json (configOptions)
 import Baize.AI qualified as B
 import Baize.Api.OpenAICompletions (openAICompletionsApi, openAICompletionsKeylessApi)
 import Baize.ModelSchema (ModelThinkingLevel (..), ThinkingLevel (..))
@@ -32,7 +33,7 @@ import Luwu.Baize (streamWithBaize, toLuwuModel)
 -- | 一个 OpenAI 兼容的反代：地址、密钥所在的环境变量（不设置时用占位密钥）与它提供的模型。
 data ProxyConfig = ProxyConfig
   { proxyId :: Text
-  -- ^ JSON 键为 @id@。
+  -- ^ 配置里的键为 @id@。
   , baseUrl :: Text
   -- ^ 含 @/v1@。
   , apiKeyEnv :: Maybe Text
@@ -41,7 +42,7 @@ data ProxyConfig = ProxyConfig
   }
   deriving stock (Show, Generic)
 
-{- | 反代上的一个模型。配置里可以只写模型编号，也可以写成 @{"id": …, "reasoning": true}@：
+{- | 反代上的一个模型。配置里可以只写模型编号，也可以写成 @{ id = …, reasoning = true }@：
 支持推理的模型会按思考强度发送 @reasoning_effort@，包括 @xhigh@。
 -}
 data ProxyModel = ProxyModel
@@ -58,7 +59,7 @@ instance ToJSON ProxyModel where
   toJSON m = object ["id" .= m.modelId, "reasoning" .= m.reasoning]
 
 proxyOptions :: Options
-proxyOptions = fieldOptions{fieldLabelModifier = \field -> if field == "proxyId" then "id" else field}
+proxyOptions = configOptions{fieldLabelModifier = \field -> if field == "proxyId" then "id" else fieldLabelModifier configOptions field}
 
 instance FromJSON ProxyConfig where
   parseJSON = genericParseJSON proxyOptions
@@ -83,10 +84,10 @@ data LlmConfig = LlmConfig
   deriving stock (Show, Generic)
 
 instance FromJSON LlmConfig where
-  parseJSON = genericParseJSON fieldOptions
+  parseJSON = genericParseJSON configOptions
 
 instance ToJSON LlmConfig where
-  toJSON = genericToJSON fieldOptions
+  toJSON = genericToJSON configOptions
 
 -- | 准备好的模型接入。
 data Llm = Llm

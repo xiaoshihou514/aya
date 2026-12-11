@@ -6,6 +6,7 @@ module Aya.Http (
   Http,
   newHttp,
   fetchText,
+  fetchApi,
   fetchBytes,
   resolveUrl,
 ) where
@@ -77,14 +78,27 @@ fetchBytes http address referer limit = do
       | BS.length body > limit -> Left "文件太大"
       | otherwise -> Right body
 
+-- | 取公开接口（维基百科等）的文本。这类接口要求说明来意的 User-Agent，浏览器的标识会被限流。
+fetchApi :: Http -> Text -> IO (Either Text Text)
+fetchApi http address = do
+  outcome <- fetchRawAs apiAgent http address "application/json" Nothing
+  case outcome of
+    Left problem -> pure (Left problem)
+    Right (contentType, body) -> Right <$> decodeBody contentType body
+ where
+  apiAgent = "aya/0.1 (Higashi Asia daily news digest; https://github.com/xiaoshihou514)"
+
 fetchRaw :: Http -> Text -> BS.ByteString -> Maybe Text -> IO (Either Text (Maybe BS.ByteString, BS.ByteString))
-fetchRaw (Http manager) address accept referer = do
+fetchRaw = fetchRawAs userAgent
+
+fetchRawAs :: BS.ByteString -> Http -> Text -> BS.ByteString -> Maybe Text -> IO (Either Text (Maybe BS.ByteString, BS.ByteString))
+fetchRawAs agent (Http manager) address accept referer = do
   outcome <- try do
     request <- parseRequest (T.unpack address)
     let prepared =
           request
             { requestHeaders =
-                [ (hUserAgent, userAgent)
+                [ (hUserAgent, agent)
                 , (hAccept, accept)
                 , (hAcceptLanguage, "zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.7")
                 ]

@@ -6,16 +6,22 @@
 
 ## 流程
 
-1. **采集**（不经过模型）：并发抓取 `sources.json` 里的约 180 个源，包括 RSS、电子版版面、网页文章链接和央视的 JSONP 接口；只保留时间窗内的条目。外围源（东亚以外）的条目要先提到东亚才保留，关键词有多个语种，写在 `aya.json` 里。结果写进 `out/日期/collection.json`。
-2. **分区编辑按地区采写**：中国大陆、中国港澳台、日本、朝鲜半岛、东南亚、外部视角六个分区，各由一个陆吾智能体负责。它读本分区的标题，必要时用 `read_article` 细读正文，按消息体裁写成稿件：引题、主题、副题、电头、导语、主体、背景；次要的事件写成简讯。稿件用 `submit_stories` 提交，并注明建议的版面。标题太多的分区会拆成几次运行。
-3. **主编按版面编排**：射命丸文本人把各分区的稿件编进六个版：要闻、经济民生、时政外交、经济科技、安全社会、国际视野。她选定全报头条和各版头条，合并不同分区写的同一事件，必要时改写标题，并写一篇署名的“东亚时评”，最后用 `publish_edition` 交版。主编可以用 `view_story` 看稿件全文，用 `search_items` 检索全部条目补充来源，用 `read_article` 核实。
-4. **出版**：程序按稿件编号和条目编号填入媒体名、原标题和链接，模型不经手任何链接。输出 Markdown 版 `report.md`，再用 Typst 模板排出报纸版式的 `report.pdf`。
+1. **采集**（不经过模型）：并发抓取 `sources.json` 里的约 180 个源，包括 RSS、电子版版面、网页文章链接和央视的 JSONP 接口；只保留时间窗内的条目。外围源（东亚以外）的条目要先提到东亚才保留，关键词有多个语种，写在 `aya.toml` 里。结果写进 `out/日期/collection.json`。
+2. **分区编辑按地区采写**：分区写在 `aya.toml` 的 `[[desks]]` 里，默认有中国大陆、中国港澳台、日本、朝鲜半岛、东南亚、外部视角六个，各由一个陆吾智能体负责。它读本分区的标题，必要时用 `read_article` 细读正文，按 `news_value` 判断新闻价值、按各版的选稿标准建议版面，写成消息或简讯，用 `submit_stories` 提交。标题太多的分区会拆成几次运行。
+3. **主编按版面编排**：射命丸文按 `[[boards]]` 里各版的分工、选稿标准与篇数，把稿件编进各版（默认六版：要闻、经济民生、时政外交、经济科技、安全社会、国际视野），选定全报头条和各版头条，合并不同分区写的同一事件，最后用 `publish_edition` 交版。主编可以用 `view_story` 看稿件全文，用 `search_items` 检索全部条目补充来源，用 `read_article` 核实。
+4. **生成基础信息**：程序按稿件编号和条目编号填入媒体名、原标题和链接（模型不经手链接），得到一期的基础信息 `Edition`（`src/Aya/Edition.hs`）：各版稿件、评论、深度报道与本期说明，写进 `edition.base.json`。之后的各步只读写它。
+5. **流水线**：按 `[pipeline] steps` 的顺序在基础信息上依次运行，默认是：
+   - `feature` **深度报道**：从当期稿件里选一个有持续性、有结构性原因的议题（也可以在配置里指定），用 `search_items`（当日条目）、`search_news`（必应新闻）、`search_wikipedia`（维基百科）检索公开信息，用 `read_page` 细读，写成两三千字的解释性报道：提要、分节正文、大事记、参考材料，单独占一版。来源地址必须出现过在检索结果或读过的网页里；`exclude_domains` 里的网站直接从结果中去掉。
+   - `ideology` **编辑部理念**：按 `[ideology]` 写的办报理念、编辑原则、优先议题与禁忌审读整期报纸：必要时重排要闻版、改选头条，给几篇稿件加编者按，撰写署名评论“东亚时评”。理念只决定取舍、排序与评论的立场，消息本身仍然客观陈述。
+   - `copyedit` **语言编辑**：先做固定替换（`replace`，例如“北韩”改“朝鲜”）与标点规范，再由模型逐版通读，只改语言不改事实，每处改动附一句依据。程序丢弃篇幅大改、引入措辞问题的改动。
+   每一步写出 `edition.<步骤>.json` 与记录 `step.<步骤>.json`，并在“本期说明”里记一句。
+6. **出版**：配图，写出最终的 `edition.json`，输出 Markdown 版 `report.md`，再用 Typst 模板排出报纸版式的 `report.pdf`。
 
 提交工具会检查结构、编号与措辞，例如条目编号不存在、体裁是消息却没有主体、间接引语用了“说”、一篇里反复写“据……报道”、用了口语词、评论用了人设口吻。重复安排、多余的头条、漏排的重要稿件由程序自动修正。没通过的提交以工具错误返回，模型改正后重交。主模型的产出不合格时（没有提交、篇数太少、中文比例过低、超时），自动换备用模型重跑，换模型的经过记在报纸末尾的“本期说明”里。
 
 ## 写作规范
 
-`prompts/写作规范.md` 在运行时读入分区编辑和主编的系统提示词，改动后不需要重新编译。规范依据中文新闻学的通行说法：
+`prompts/写作规范.md` 在运行时读入各编辑的系统提示词，改动后不需要重新编译。规范依据中文新闻学的通行说法：
 
 - 消息由标题、导语、主体、背景、结尾组成，按倒金字塔结构安排事实（[新闻写作知识](https://mooc1.chaoxing.com/mooc-ans/ztnodedetailcontroller/visitnodedetail?courseId=202144311&knowledgeId=132833568)、[重新认识消息](https://www.peopleapp.com/rmharticle/30018435742)）；
 - 标题分引题、主题、副题，主题必须是实题，消息的副题不加破折号（[消息标题的制作](https://www.peopleapp.com/rmharticle/30009590873)、[澳门教育局教案](https://mirror1.dsedj.gov.mo/tplan/2019/plan/G011.pdf)）；
@@ -28,9 +34,9 @@
 
 ## 版式与配图
 
-`templates/paper.typ` 是 A3 报纸版式：报头是射命丸文的头像（`templates/icon.png`）加红色宋体“東亞視界”，出版方为幻想乡新闻社；头版有通栏头条、三栏要闻（导读在第三栏顶端）和通栏的“东亚时评”；内页是本版头条、三栏稿件和简讯。来源只有一家时列一行，几家时列“各方说法”（最多六家）。字体只用静态字体（Typst 0.14 不支持可变字体）：思源宋体 CN 用于正文和标题，微软雅黑用于版名、栏名，霞鹜文楷用于评论。
+`templates/paper.typ` 是 A3 报纸版式：报头是射命丸文的头像（`templates/icon.png`）加红色宋体“東亞視界”，出版方为幻想乡新闻社；头版有通栏头条、三栏要闻（导读在第三栏顶端）和通栏的“东亚时评”；内页是本版头条、三栏稿件和简讯；编者按排在电头之前，浅底红线、楷体。深度报道版是通栏标题、提要、三栏正文，大事记与参考材料排在正文之后，在 11.5 到 8.6 磅之间取排得进一页的最大字号。来源只有一家时列一行，几家时列“各方说法”（最多六家）。字体只用静态字体（Typst 0.14 不支持可变字体）：思源宋体 CN 用于正文和标题，微软雅黑用于版名、栏名，霞鹜文楷用于评论。
 
-**配图**（`src/Aya/Images.hs`）：出版时逐篇稿件按来源顺序打开原文网页，取 `og:image`、`twitter:image`；没有时取正文里地址带日期、且与文章日期相差三天以内的图片（电子版网站除外）。全站通用的分享图、标志、占位图按文件名过滤，被几篇稿件共用的图也不用。下载后用 ImageMagick 转成 JPEG，长边不超过 1400 像素；宽度不足 400 像素、长宽比过于极端，或灰度熵低于 0.4 的丢掉（大面积纯色多半是标志，分享图地址是散列值时只能这样识别）。图下注明来源媒体。结果缓存在出版目录的 `images/` 里。`aya.json` 的 `fetchImages` 可以关掉配图。
+**配图**（`src/Aya/Images.hs`）：出版时逐篇稿件按来源顺序打开原文网页，取 `og:image`、`twitter:image`；没有时取正文里地址带日期、且与文章日期相差三天以内的图片（电子版网站除外）。全站通用的分享图、标志、占位图按文件名过滤，被几篇稿件共用的图也不用。下载后用 ImageMagick 转成 JPEG，长边不超过 1400 像素；宽度不足 400 像素、长宽比过于极端，或灰度熵低于 0.4 的丢掉（大面积纯色多半是标志，分享图地址是散列值时只能这样识别）。图下注明来源媒体。结果缓存在出版目录的 `images/` 里。`aya.toml` 的 `fetch_images` 可以关掉配图。
 
 **动态排版**：每一版按下面的顺序决定版式，目标是排进一页、不留空白：
 
@@ -40,7 +46,7 @@
 4. 分栏：先按实测高度贪心分配，再反复移动、交换稿件，使各栏“加高配图也填不满的空余”之和最小。
 5. 撑满：各栏撑到同一高度，剩余空间先分给本栏的配图加高（裁切比例随之变化，最多到栏宽的 0.9 倍），还剩下的平均分到稿件间隔。版面头条有配图时，正文两栏、图片占第三栏，与正文等高。
 
-换字体或版式只需改模板，数据来自出版目录的 `paper.json`；模板目录里的图片会一并复制过去。`aya render 目录` 用已有结果重新取图、排版，不调用模型。
+换字体或版式只需改模板，数据来自出版目录的 `paper.json`；模板目录里的图片会一并复制过去。`aya render 目录` 用目录里的 `edition.json` 重新取图、排版，不调用模型。
 
 ## 用法
 
@@ -53,36 +59,50 @@ cabal build
 export GEMINI_API_KEY=…                                   # 用 Google 的模型时
 cabal run aya -- smoke                                    # 用一次工具调用检查模型接入
 cabal run aya -- smoke local-proxy:gpt-5.6-luna
-cabal run aya -- --out out/2026-12-11 collect             # 只采集
-cabal run aya -- --out out/2026-12-11 run                 # 采集并出报
-cabal run aya -- --out out/2026-12-11 run --collection out/2026-12-11/collection.json   # 复用采集结果
-cabal run aya -- --out out/2026-12-11 run --collection out/2026-12-11/collection.json \
-                                          --desks out/2026-12-11/desks.json          # 复用分区稿件，只重跑主编
+D=out/$(TZ=Asia/Shanghai date +%F)
+cabal run aya -- --out $D collect                         # 只采集
+cabal run aya -- --out $D run                             # 采集并出报（含流水线）
+cabal run aya -- --out $D run --collection $D/collection.json                          # 复用采集结果
+cabal run aya -- --out $D run --collection $D/collection.json --desks $D/desks.json    # 复用分区稿件，只重跑主编与流水线
+cabal run aya -- --out $D run --collection $D/collection.json --desks $D/desks.json \
+                              --editor $D/editor.json                                  # 只重跑流水线
+cabal run aya -- run --no-steps                           # 不跑流水线，主编交版后直接出版
+cabal run aya -- run --step feature --step copyedit       # 只跑这两步，按给出的顺序
+cabal run aya -- steps $D --step copyedit --from $D/edition.ideology.json              # 在已有的一期上单独重跑一步
 cabal run aya -- run --model local-proxy:gpt-5.6-luna --no-fallback                    # 指定模型
-cabal run aya -- run --desk 日本 --desk 东南亚                                          # 只跑部分分区（调试用）
-cabal run aya -- render out/2026-12-11                    # 用已有结果重新取图、排版，不调用模型
+cabal run aya -- run --desk 日本 --desk 东南亚             # 只跑部分分区（调试用）
+cabal run aya -- render $D                                # 用 edition.json 重新取图、排版，不调用模型
 ```
 
-一期日报大约需要 30 到 45 分钟：采集不到一分钟，七次分区编辑每次同时跑三个，最后一次主编。主模型超时会额外占用时间，熔断后剩下的步骤直接用备用模型。
+一期日报大约需要一个小时：采集不到一分钟，七次分区编辑每次同时跑三个，然后是主编和三步流水线（深度报道要检索、细读，最慢）。主模型超时会额外占用时间，熔断后剩下的步骤直接用备用模型。
 
 ## 配置
 
 除了 `llm.proxies` 里的反代，白泽的全部内置提供商都可以直接用，模型取自白泽编译时嵌入的目录，密钥按白泽的规则从环境变量读取，例如 Google 读 `GEMINI_API_KEY`、Anthropic 读 `ANTHROPIC_API_KEY`。
 
-`aya.json`：
+`aya.toml`（键用下划线风格，写错或多余的键直接报错）：
 
-| 字段 | 含义 |
+| 键 | 含义 |
 | --- | --- |
-| `llm.primaryModel`、`llm.fallbackModel` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:gpt-5.6-luna`（思考强度 xhigh）与 `local-proxy:cursor/grok-4.7`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
-| `llm.proxies` | OpenAI 兼容的反代：`id`、`baseUrl`（含 `/v1`）、`apiKeyEnv`（不设置时用占位密钥）、`models`、`contextWindow`。`models` 的每一项可以只写编号，也可以写成 `{"id": …, "reasoning": true}`，支持推理的模型按思考强度发送 `reasoning_effort`。默认登记了本机反代 `http://127.0.0.1:10100/v1` 上的 `cursor/grok-4.7` 与 `gpt-5.6-luna` |
-| `llm.thinkingLevel` | 推理模型的思考强度：`minimal`、`low`、`medium`、`high`、`xhigh` |
-| `llm.maxTokens`、`llm.timeoutMs`、`llm.maxRetries` | 每次请求的输出上限、超时与重试 |
-| `windowHours` | 时间窗，默认 24 小时；只给日期的源按东八区日期判断 |
-| `maxHeadlinesPerRun` | 一次分区编辑最多看多少条标题 |
-| `deskReadBudget`、`editorReadBudget` | 每次运行最多细读几篇正文 |
-| `maxTurns`、`agentTimeoutMinutes` | 一次智能体运行的轮数上限与总时限 |
-| `outerKeywords` | 外围源的预筛关键词；纯拉丁字母的词按整词匹配 |
-| `styleFile`、`templateFile` | 写作规范与 Typst 模板 |
+| `llm.primary_model`、`llm.fallback_model` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:gpt-5.6-luna`（思考强度 xhigh）与 `local-proxy:cursor/grok-4.7`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
+| `[[llm.proxies]]` | OpenAI 兼容的反代：`id`、`base_url`（含 `/v1`）、`api_key_env`（不设置时不发送密钥）、`models`、`context_window`。`models` 的每一项可以只写编号，也可以写成 `{ id = …, reasoning = true }`，支持推理的模型按思考强度发送 `reasoning_effort` |
+| `llm.thinking_level` | 推理模型的思考强度：`minimal`、`low`、`medium`、`high`、`xhigh` |
+| `llm.max_tokens`、`llm.timeout_ms`、`llm.max_retries` | 每次请求的输出上限、超时与重试 |
+| `window_hours` | 时间窗，默认 24 小时；只给日期的源按东八区日期判断 |
+| `max_headlines_per_run` | 一次分区编辑最多看多少条标题 |
+| `desk_read_budget`、`editor_read_budget` | 每次运行最多细读几篇正文 |
+| `max_turns`、`agent_timeout_minutes` | 分区编辑与主编一次运行的轮数上限与总时限 |
+| `outer_keywords` | 外围源的预筛关键词；纯拉丁字母的词按整词匹配 |
+| `news_value` | 分区编辑判断新闻价值的通用标准，逐条写 |
+| `[[desks]]` | 分区：`name`、`code`（稿件编号前缀）、`regions`、`ring`（`core` 或 `outer`）、`focus` |
+| `[[boards]]` | 版面，按版次排列，第一个是要闻版：`name`、`duty`（分工）、`criteria`（选稿标准，逐条写）、`min_stories`、`max_stories`、`outer`（只收外部视角的稿件） |
+| `[pipeline] steps` | 流水线的步骤与顺序：`feature`、`ideology`、`copyedit` |
+| `[feature]` | 深度报道：`topic`（指定议题，不写时自选）、`candidates`、`board`、`page`（排在第几版）、`byline`、`min_chars`、`max_chars`、`engines`（`items`、`news`、`wikipedia`）、`wikipedia_langs`、`news_market`、`search_budget`、`read_budget`、`exclude_domains`、`model` |
+| `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`、`column`、`byline`、`min_chars`、`max_chars`、`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`model` |
+| `[copyedit]` | 语言编辑：`rules`（改稿要求）、`replace`（固定替换）、`concurrency`、`model` |
+| `style_file`、`template_file` | 写作规范与 Typst 模板 |
+
+流水线各步都有 `max_turns`、`timeout_minutes`，以及可选的 `model`（不写时用主模型）。
 
 `sources.json` 的每一项有 `id`、`name`、`region`、`ring`（`core` 或 `outer`）、`lang`、`kind` 与 `url`。`kind` 的取值：
 
@@ -100,7 +120,9 @@ cabal run aya -- render out/2026-12-11                    # 用已有结果重�
 
 - `collection.json`：采集到的全部新闻条目与各源的采集情况；
 - `desks.json`：各分区的稿件、所用模型、问题记录与词元用量；
-- `editor.json`：主编的编排与评论；
+- `editor.json`：主编的编排；
+- `edition.base.json`：主编交版后的基础信息；`edition.<步骤>.json`：流水线每一步之后的基础信息；`edition.json`：最终的基础信息（含配图）；
+- `step.<步骤>.json`：流水线每一步的记录，例如深度报道的检索与细读记录、语言编辑的改稿清单与依据；
 - `images/`：从原文网页取到的配图；
 - `paper.json`、`paper.typ`：排版用的数据与 Typst 源码，可以直接 `typst compile paper.typ` 重新编译；
 - `report.pdf`、`report.md`：报纸版与 Markdown 版。

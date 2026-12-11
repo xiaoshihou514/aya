@@ -1,0 +1,389 @@
+{- | 智能体的运行环境与公共部件：运行一次陆吾智能体（含催交、时限与备用模型），
+工具结果与参数模式的写法，细读正文、检索条目两个公共工具，以及措辞与中文比例检查。
+分区编辑、主编与流水线各步都用这里的部件。
+-}
+module Aya.Runtime (
+  -- * 环境
+  Env (..),
+  Limits (..),
+  agentLimits,
+  withModel,
+
+  -- * 运行
+  Run (..),
+  StepReport (..),
+  stepReport,
+  withFallback,
+  runAgent,
+
+  -- * 工具
+  compiled,
+  textResult,
+  stopResult,
+  problemsResult,
+  annotated,
+  stringField,
+  choice,
+  objectOf,
+  arrayOf,
+  intField,
+  readTool,
+  searchTool,
+  headlineLine,
+
+  -- * 检查
+  wordingProblems,
+  chineseProblems,
+  hanCount,
+
+  -- * 辅助
+  editionDate,
+  tshow,
+) where
+
+import Aya.Article (Reader, readArticle)
+import Aya.Collect (Collection (..))
+import Aya.Config (Config (..))
+import Aya.Feed (cleanText)
+import Aya.Http (Http)
+import Aya.Llm (Llm (..))
+import Aya.Log (say)
+import Aya.Time (formatEastAsia)
+import Aya.Types
+import Control.Exception (SomeException, displayException, try)
+import Control.Monad (when)
+import Aya.Json (snakeOptions)
+import Data.Aeson (FromJSON (..), Key, ToJSON (..), Value (..), genericParseJSON, genericToJSON, withObject, (.:))
+import GHC.Generics (Generic)
+import Data.Char (isSpace, ord)
+import Data.IORef
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Time (Day, defaultTimeLocale, formatTime)
+import Data.Void (Void)
+import Luwu qualified as L
+import Luwu.Agent.Tool qualified as LT
+import Luwu.Ai qualified as AI
+import Luwu.Schema.Builders qualified as S
+import System.Timeout (timeout)
+
+--------------------------------------------------------------------------------
+-- 环境
+--------------------------------------------------------------------------------
+
+data Env = Env
+  { config :: Config
+  , access :: Llm
+  , reader :: Reader
+  , collection :: Collection
+  , itemsById :: Map.Map Text Item
+  , primary :: (Text, AI.Model)
+  , fallback :: Maybe (Text, AI.Model)
+  , primaryFailures :: IORef Int
+  -- ^ 本次运行里主模型不合格的次数。达到两次后，之后的运行直接用备用模型。
+  , style :: Text
+  -- ^ 写作规范全文。
+  , http :: Http
+  }
+
+-- | 一次智能体运行的限制：最多几轮模型请求，总时限几分钟。
+data Limits = Limits
+  { turns :: Int
+  , minutes :: Int
+  }
+
+-- | 分区编辑与主编的限制。
+agentLimits :: Env -> Limits
+agentLimits env = Limits{turns = env.config.maxTurns, minutes = env.config.agentTimeoutMinutes}
+
+-- | 换主模型（流水线各步可以单独指定模型）。主模型的熔断计数不变。
+withModel :: Maybe (Text, AI.Model) -> Env -> Env
+withModel chosen env = maybe env (\m -> env{primary = m}) chosen
+
+-- | 一次智能体运行的结果。
+data Run a = Run
+  { value :: Maybe a
+  , modelName :: Text
+  , inputTokens :: Int
+  , outputTokens :: Int
+  , failure :: Maybe Text
+  }
+
+{- | 流水线一步的记录：所用模型、词元用量、问题，以及写进“本期说明”的一句话。
+@details@ 是这一步特有的记录（改稿清单、检索记录等），原样写进 JSON。
+-}
+data StepReport = StepReport
+  { step :: Text
+  , model :: Text
+  , summary :: Text
+  , problems :: [Text]
+  , inputTokens :: Int
+  , outputTokens :: Int
+  , details :: Value
+  }
+  deriving stock (Show, Generic)
+
+instance ToJSON StepReport where
+  toJSON = genericToJSON snakeOptions
+
+instance FromJSON StepReport where
+  parseJSON = genericParseJSON snakeOptions
+
+-- | 由一次运行生成记录。
+stepReport :: Text -> Text -> Run a -> [Text] -> Value -> StepReport
+stepReport step summary run problems details =
+  StepReport
+    { step
+    , model = run.modelName
+    , summary
+    , problems
+    , inputTokens = run.inputTokens
+    , outputTokens = run.outputTokens
+    , details
+    }
+
+--------------------------------------------------------------------------------
+-- 运行
+--------------------------------------------------------------------------------
+
+{- | 先用主模型；产出不合格时换备用模型重跑。返回采用的那次结果和全部问题记录。
+同一次运行里主模型已经两次不合格时，直接用备用模型。备用模型也不合格时，取有产出的那次。
+-}
+withFallback :: Env -> Text -> ((Text, AI.Model) -> IO (Run a)) -> (a -> [Text]) -> IO (Run a, [Text])
+withFallback env label attempt check = do
+  failures <- readIORef env.primaryFailures
+  case env.fallback of
+    Just backup
+      | failures >= 2 -> do
+          say ("[" <> label <> "] " <> fst env.primary <> " 本次已 " <> tshow failures <> " 次不合格，直接使用 " <> fst backup)
+          run <- attempt backup
+          pure (run, map (tagWith run) (problemsOf run))
+    _ -> tryPrimary
+ where
+  tryPrimary = do
+    first <- attempt env.primary
+    let firstProblems = problemsOf first
+    if null firstProblems
+      then pure (first, [])
+      else case env.fallback of
+        Nothing -> pure (first, map (tagWith first) firstProblems)
+        Just backup -> do
+          atomicModifyIORef' env.primaryFailures \n -> (n + 1, ())
+          say ("[" <> label <> "] " <> fst env.primary <> " 的产出不合格（" <> T.intercalate "；" firstProblems <> "），改用 " <> fst backup)
+          second <- attempt backup
+          let secondProblems = problemsOf second
+              notes = map (tagWith first) firstProblems <> map (tagWith second) secondProblems
+              combined run =
+                Run
+                  { value = run.value
+                  , modelName = run.modelName
+                  , inputTokens = first.inputTokens + second.inputTokens
+                  , outputTokens = first.outputTokens + second.outputTokens
+                  , failure = run.failure
+                  }
+          pure
+            if null secondProblems || isNothing first.value
+              then (combined second, notes)
+              else (combined first, notes)
+  problemsOf run = case run.value of
+    Nothing -> ["没有提交结果" <> maybe "" ("：" <>) run.failure]
+    Just value -> check value
+  tagWith run problem = run.modelName <> "：" <> problem
+
+-- | 运行一次智能体：提示一次；没有提交时再催一次。整体有时限。
+runAgent :: Env -> Limits -> Text -> (Text, AI.Model) -> Text -> [LT.SomeTool] -> Text -> Text -> IORef (Maybe a) -> IO (Run a)
+runAgent env limits label (name, model) system tools prompt nudge slot = do
+  let options :: L.AgentOptions Void
+      options =
+        (L.defaultOptions env.access.streamFn)
+          { L.initialState =
+              L.emptyInitialState
+                { L.initialSystemPrompt = Just system
+                , L.initialModel = Just model
+                , L.initialTools = Just tools
+                , L.initialThinkingLevel = Just env.access.thinking
+                }
+          }
+  agent <- L.newAgentWithRequestOptions env.access.requestOptions options
+  L.setTurnLimit agent (Just limits.turns)
+  _ <- L.subscribe agent (logEvent label)
+  say ("[" <> label <> "] 开始，模型 " <> name)
+  outcome <- try . timeout (limits.minutes * 60 * 1_000_000) $ do
+    L.prompt agent (L.TextPrompt prompt [])
+    submitted <- readIORef slot
+    when (isNothing submitted) do
+      -- 催交只再给两轮：仍不提交就算不合格，换备用模型。轮数上限按每次提示重新计数。
+      L.setTurnLimit agent (Just 2)
+      say ("[" <> label <> "] 没有提交，催一次")
+      L.prompt agent (L.TextPrompt nudge [])
+  state <- L.agentState agent
+  value <- readIORef slot
+  let usages = [message.usage | AI.MAssistant message <- state.messages]
+      failure = case outcome of
+        Left (exception :: SomeException) -> Just (T.pack (displayException exception))
+        Right Nothing -> Just "超时"
+        Right (Just ()) -> state.errorMessage
+  say ("[" <> label <> "] 结束" <> maybe "" ("：" <>) failure)
+  pure
+    Run
+      { value
+      , modelName = name
+      , inputTokens = sum [u.input + u.cacheRead | u <- usages]
+      , outputTokens = sum [u.output | u <- usages]
+      , failure
+      }
+
+logEvent :: Text -> L.AgentListener Void
+logEvent label event _ = case event of
+  L.ToolExecutionStart _ tool arguments -> say ("[" <> label <> "] 调用 " <> tool <> " " <> T.take 80 (cleanText (tshow arguments)))
+  L.ToolExecutionEnd _ tool result isError _
+    | isError -> say ("[" <> label <> "] " <> tool <> " 出错：" <> T.take 300 (AI.contentText " " result.content))
+  L.TurnEnd message _ ->
+    say . T.concat $
+      [ "[" <> label <> "] 一轮结束：耗时 "
+      , maybe "?" (\d -> tshow (d.milliseconds `div` 1000)) message.durationMs
+      , " 秒，输入 " <> tshow (message.usage.input + message.usage.cacheRead)
+      , "，输出 " <> tshow message.usage.output <> " 词元"
+      , maybe "" (\problem -> "，模型出错：" <> T.take 200 problem) message.errorMessage
+      ]
+  _ -> pure ()
+
+--------------------------------------------------------------------------------
+-- 工具
+--------------------------------------------------------------------------------
+
+compiled :: LT.AgentTool p -> LT.SomeTool
+compiled tool = either (error . ("工具的参数模式有误：" <>) . show) id (LT.compileTool tool)
+
+textResult :: Text -> LT.ToolResult
+textResult text = LT.toolResult [AI.mkText text]
+
+-- | 交稿成功：结果带上结束提示，同一批工具都结束时循环不再请求模型。
+stopResult :: Text -> LT.ToolResult
+stopResult = LT.terminating . textResult
+
+problemsResult :: [Text] -> LT.ToolResult
+problemsResult problems = LT.errorToolResult ("提交没有通过检查，请改正后重新提交：\n" <> T.unlines (map ("- " <>) problems))
+
+annotated :: Text -> S.Annotations
+annotated text = S.defaultAnnotations{S.description = Just text}
+
+stringField :: Text -> Value
+stringField = S.strDesc
+
+choice :: [Text] -> Text -> Value
+choice options text = S.enumOf (map String options) (annotated text)
+
+objectOf :: [(Key, S.Property)] -> Value
+objectOf properties = S.obj properties S.defaultObjectOptions
+
+arrayOf :: Value -> Int -> Text -> Value
+arrayOf element least text =
+  S.arr element S.defaultArrOptions{S.arrAnnotations = annotated text, S.minItems = Just least}
+
+intField :: Text -> Int -> Int -> Value
+intField text low high =
+  S.int
+    S.defaultNumberOptions
+      { S.numberAnnotations = annotated text
+      , S.minimum = Just (fromIntegral low)
+      , S.maximum = Just (fromIntegral high)
+      }
+
+newtype ItemParams = ItemParams Text
+
+instance FromJSON ItemParams where
+  parseJSON = withObject "ItemParams" \o -> ItemParams <$> o .: "item_id"
+
+-- | 细读一篇正文。每次运行有次数上限。
+readTool :: Env -> IORef Int -> LT.AgentTool ItemParams
+readTool env budget =
+  L.agentTool
+    "read_article"
+    "读取一条新闻的正文（已去掉网页的导航等），用于核实细节。"
+    (L.jsonParams (objectOf [("item_id", S.Required (stringField "条目编号"))]))
+    \_ (ItemParams identifier) _ _ -> do
+      remaining <- atomicModifyIORef' budget \n -> (n - 1, n)
+      case Map.lookup identifier env.itemsById of
+        _ | remaining <= 0 -> pure (LT.errorToolResult "细读次数已经用完。请根据已有的标题与摘要完成任务并提交。")
+        Nothing -> pure (LT.errorToolResult ("没有这个条目编号：" <> identifier))
+        Just item -> do
+          fetched <- readArticle env.reader item.url
+          pure case fetched of
+            Left problem -> LT.errorToolResult ("读取失败：" <> problem <> "。请根据标题判断，或换一条读。")
+            Right text -> textResult ("媒体：" <> item.sourceName <> "\n链接：" <> item.url <> "\n\n" <> text)
+
+newtype SearchParams = SearchParams Text
+
+instance FromJSON SearchParams where
+  parseJSON = withObject "SearchParams" \o -> SearchParams <$> o .: "query"
+
+-- | 在全部条目（包括没有进入分区的外围条目）的标题和摘要里检索。
+searchTool :: Env -> LT.AgentTool SearchParams
+searchTool env =
+  L.agentTool
+    "search_items"
+    "在今天采集到的全部条目（含外国媒体）的标题和摘要中检索关键词，返回最多 15 条。关键词可以是任何语言，例如 Takaichi、高市、다카이치。"
+    (L.jsonParams (objectOf [("query", S.Required (stringField "关键词，不区分大小写"))]))
+    \_ (SearchParams query) _ _ -> do
+      let needle = T.toLower (T.strip query)
+          everything = env.collection.items <> env.collection.outerRest
+          hits = take 15 [item | item <- everything, needle `T.isInfixOf` T.toLower (item.title <> " " <> item.summary)]
+      pure
+        if T.null needle
+          then LT.errorToolResult "关键词不能为空。"
+          else textResult case hits of
+            [] -> "没有找到包含「" <> query <> "」的条目。"
+            _ -> T.unlines (map headlineLine hits)
+
+headlineLine :: Item -> Text
+headlineLine item =
+  "[" <> item.itemId <> "] " <> item.sourceName <> " | " <> time <> " | " <> item.title <> brief
+ where
+  time = maybe (maybe "-" (T.pack . formatTime defaultTimeLocale "%m-%d") item.day) formatEastAsia item.published
+  brief
+    | T.null item.summary || item.summary == item.title = ""
+    | otherwise = " | " <> T.take 90 item.summary
+
+--------------------------------------------------------------------------------
+-- 检查
+--------------------------------------------------------------------------------
+
+{- | 措辞检查，对应写作规范第四节与第七节：间接引语里的“说，”、“报道说”“消息说”一类的转述、
+一篇里超过两次的“据……报道”，以及常见的口语词。返回要改的句子。
+-}
+wordingProblems :: Text -> [Text]
+wordingProblems text =
+  [ "间接引语请用“表示”“指出”等，不用“说”：" <> s | s <- sentences, hasIndirectSay s ]
+    <> [ "不写“报道说”“消息说”“报道称”，交代一次来源后直接写行为主体：" <> s | s <- sentences, any (`T.isInfixOf` s) ["报道说", "消息说", "报道称", "据说"] ]
+    <> [ "“据……报道”出现了 " <> tshow n <> " 次，来源只需交代一次（最多两次）" | let n = length (filter citesMedia sentences), n > 2 ]
+    <> [ "口语词“" <> w <> "”请改用书面语：" <> s | s <- sentences, w <- colloquial, w `T.isInfixOf` s ]
+ where
+  sentences = filter (not . T.null) (map T.strip (T.split (`elem` ("。；" :: String)) text))
+  -- “说，”是间接引语；“说：“”是直接引语，可以保留。
+  hasIndirectSay s = "说，" `T.isInfixOf` s && not ("说：" `T.isInfixOf` s)
+  citesMedia s = "据" `T.isInfixOf` s && "报道" `T.isInfixOf` s
+  colloquial = ["打算", "马上", "大概", "搞", "这次", "啥", "没准"]
+
+-- | 文字里汉字太少，多半是模型没按要求用中文写。
+chineseProblems :: [Text] -> [Text]
+chineseProblems texts
+  | total < 40 = []
+  | fromIntegral han / fromIntegral total < (0.35 :: Double) = ["中文比例过低（" <> tshow (han * 100 `div` total) <> "%）"]
+  | otherwise = []
+ where
+  joined = T.concat texts
+  total = T.length (T.filter (not . isSpace) joined)
+  han = hanCount joined
+
+-- | 汉字个数，用作中文稿件的字数。
+hanCount :: Text -> Int
+hanCount = T.length . T.filter (\c -> ord c >= 0x4E00 && ord c <= 0x9FFF)
+
+editionDate :: Day -> Text
+editionDate = T.pack . formatTime defaultTimeLocale "%Y 年 %-m 月 %-d 日"
+
+tshow :: (Show a) => a -> Text
+tshow = T.pack . show

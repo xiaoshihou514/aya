@@ -14,14 +14,17 @@ module Aya.Types (
   Story (..),
   Filed (..),
 
-  -- * 版面
-  boards,
+  -- * 分区与版面（来自配置）
+  Desk (..),
+  Board (..),
+
+  -- * 主编的编排
   Placement (..),
   Page (..),
   Layout (..),
 ) where
 
-import Aya.Json (fieldOptions, snakeOptions)
+import Aya.Json (configOptions, fieldOptions, snakeOptions)
 import Data.Aeson
 import Data.Text (Text)
 import Data.Time (Day, UTCTime)
@@ -203,16 +206,39 @@ instance ToJSON Filed where
 -- 版面
 --------------------------------------------------------------------------------
 
--- | 版面及各版的分工，按版次排列。第一版是要闻版。
-boards :: [(Text, Text)]
-boards =
-  [ ("要闻", "全区最重要的新闻，第一条是头条")
-  , ("经济民生", "宏观经济政策、物价、就业与收入、消费、住房、社会保障、医疗、教育、人口与养老，以及政府的民生政策")
-  , ("时政外交", "各国和地区的内政（选举、立法、政府人事、施政），双边与多边外交")
-  , ("经济科技", "金融市场、汇率、贸易与关税、产业与企业，科技与网络安全")
-  , ("安全社会", "军事、国防、领土与海洋争端、公共安全，法治、社会事件与文化")
-  , ("国际视野", "东亚以外的媒体如何报道东亚，以及源头不在东亚、但影响东亚的事件")
-  ]
+{- | 一个分区：负责哪些地区的源，关注什么。@code@ 用作稿件编号的前缀。
+外围分区（@ring = "outer"@）负责全部外围源，不看 @regions@。
+-}
+data Desk = Desk
+  { name :: Text
+  , code :: Text
+  , regions :: [Text]
+  , ring :: Ring
+  , focus :: Text
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON Desk where
+  parseJSON = genericParseJSON configOptions
+
+{- | 一个版面：版名、分工与选稿标准。配置里按版次排列，第一个是要闻版。
+@outer@ 的版面只收外围分区的稿件（国际视野），其余版面只收主体分区的稿件。
+-}
+data Board = Board
+  { name :: Text
+  , duty :: Text
+  -- ^ 一句话的分工，写进分区编辑与主编的提示词。
+  , criteria :: [Text]
+  -- ^ 选稿标准，逐条列出：什么稿件该上这一版，什么不上，排序先看什么。
+  , minStories :: Int
+  , maxStories :: Int
+  -- ^ 本版编排的篇数（含简讯）。
+  , outer :: Bool
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON Board where
+  parseJSON = genericParseJSON configOptions
 
 {- | 主编对一篇稿件的安排：引用一篇或几篇分区稿件，指定在版面上的角色，可以改写标题与正文。
 引用几篇稿件时表示合并，此时必须给出合并后的主题、导语与主体。
@@ -252,10 +278,12 @@ instance FromJSON Page where
 instance ToJSON Page where
   toJSON = genericToJSON snakeOptions
 
--- | 主编交来的整期编排：各版面，以及署名评论。
+{- | 主编交来的整期编排。评论现在由“编辑部理念”一步撰写；旧版的 @editor.json@ 里
+主编写的评论仍然读得进来。
+-}
 data Layout = Layout
-  { commentaryTitle :: Text
-  , commentary :: [Text]
+  { commentaryTitle :: Maybe Text
+  , commentary :: Maybe [Text]
   -- ^ 评论的各段。
   , pages :: [Page]
   }

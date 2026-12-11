@@ -13,10 +13,11 @@ import Aya.Http (Http, fetchBytes, fetchText, resolveUrl)
 import Aya.Log (say)
 import Aya.Time (dayFromUrl)
 import Data.Time (diffDays)
-import Aya.Paper (Paper (..), PrintedImage (..), PrintedPage (..), PrintedSource (..), Printed (..))
+import Aya.Edition
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem
 import Control.Exception (bracket_)
+import Control.Monad (forM)
 import Data.Bits (xor)
 import Data.ByteString qualified as BS
 import Data.Char (ord, toLower)
@@ -34,36 +35,34 @@ import System.Process (readProcessWithExitCode)
 import Text.HTML.TagSoup
 import Text.Read (readMaybe)
 
--- | 给每版的正式稿件（不含简讯）配图。
-illustrate :: Http -> FilePath -> Paper -> IO Paper
-illustrate http directory paper = do
+-- | 给每版的正式稿件（不含简讯）与深度报道配图。
+illustrate :: Http -> FilePath -> Edition -> IO Edition
+illustrate http directory edition = do
   createDirectoryIfMissing True (directory </> "images")
   semaphore <- newQSem 8
   let throttled :: forall a. IO a -> IO a
       throttled = bracket_ (waitQSem semaphore) (signalQSem semaphore)
-      stories = [s | page <- paper.pages, s <- page.stories]
-      pageUrls = concatMap (\s -> map (.url) s.sources) stories
+      stories = filter (not . isBrief) (printedArticles edition)
+      pageUrls = dedupe (concatMap (map (.url) . (.sources)) stories <> concatMap (map (.url) . (.sources)) edition.features)
   -- 先找出每个原文地址的候选图片，用于识别多篇共用的标志图。
   candidates <- Map.fromList <$> forConcurrently pageUrls \url -> (url,) <$> throttled (findCandidates http url)
   let usage = Map.fromListWith (+) [(c, 1 :: Int) | cs <- Map.elems candidates, c <- take 1 cs]
       shared c = Map.findWithDefault 0 c usage > 1
-  pages <- mapM (illustratePage throttled candidates shared) paper.pages
-  let found = length [() | page <- pages, s <- page.stories, Just _ <- [s.image]]
+      pick sources = throttled (pickImage candidates shared sources)
+  illustrated <- forM edition.sections \section -> do
+    articles <- forConcurrently section.articles \article ->
+      if isBrief article then pure article else (`setArticleImage` article) <$> pick article.sources
+    pure section{articles}
+  features <- forConcurrently edition.features \feature -> (`setFeatureImage` feature) <$> pick feature.sources
+  let found = length [() | s <- illustrated, a <- s.articles, Just _ <- [a.image]]
   say ("配图：" <> tshow found <> " / " <> tshow (length stories) <> " 篇稿件")
-  pure paper{pages}
+  pure edition{sections = illustrated, features}
  where
-  illustratePage :: (forall a. IO a -> IO a) -> Map.Map Text [Text] -> (Text -> Bool) -> PrintedPage -> IO PrintedPage
-  illustratePage throttled candidates shared page = do
-    stories <- forConcurrently page.stories \story -> do
-      picked <- throttled (pickImage story)
-      pure story{image = picked}
-    pure page{stories}
-   where
-    pickImage story = firstJustM
-      [ tryCandidate source.name source.url candidate
-      | source <- story.sources
-      , candidate <- filter (not . shared) (Map.findWithDefault [] source.url candidates)
-      ]
+  pickImage candidates shared sources = firstJustM
+    [ tryCandidate source.media source.url candidate
+    | source <- sources
+    , candidate <- filter (not . shared) (Map.findWithDefault [] source.url candidates)
+    ]
   tryCandidate credit pageUrl imageUrl = do
     let stem = "images" </> hashName (pageUrl <> " " <> imageUrl)
         final = stem <> ".jpg"
@@ -92,24 +91,25 @@ illustrate http directory paper = do
                       Just (w, h, entropy) | usable w h entropy -> pure (Just (accept credit final (w, h)))
                       _ -> removeFile (directory </> final) >> pure Nothing
                   ExitFailure _ -> pure Nothing
-  accept credit file (w, h) = PrintedImage{file = T.pack file, credit, width = w, height = h}
+  accept credit file (w, h) = Picture{file = T.pack file, credit, width = w, height = h}
   usable w h entropy = w >= 400 && h >= 200 && ratio >= 0.6 && ratio <= 2.6 && entropy >= (0.4 :: Double)
    where
     ratio = fromIntegral w / fromIntegral h :: Double
 
 -- | 原文网页里的候选图片地址，按优先级排列。
 findCandidates :: Http -> Text -> IO [Text]
-findCandidates http pageUrl = do
-  page <- fetchText http pageUrl
-  pure case page of
-    Left _ -> []
-    Right html ->
-      take 4 . dedupe . filter (not . generic) $
-        mapMaybe (resolveUrl pageUrl) (metaImages tags) <> filter dated (mapMaybe (resolveUrl pageUrl) (bodyImages tags))
-     where
-      tags = canonicalizeTags (parseTags (T.take 600_000 html))
+findCandidates http pageUrl
+  | ".wikipedia.org/" `T.isInfixOf` pageUrl = pure []
+  | otherwise = do
+      page <- fetchText http pageUrl
+      pure case page of
+        Left _ -> []
+        Right html ->
+          take 4 . dedupe . filter (not . generic) $
+            mapMaybe (resolveUrl pageUrl) (metaImages tags) <> filter dated (mapMaybe (resolveUrl pageUrl) (bodyImages tags))
+         where
+          tags = canonicalizeTags (parseTags (T.take 600_000 html))
  where
-  dedupe = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
   -- 正文里的图只认地址带日期、且与文章日期相差三天以内的，避免取到侧栏和推荐位的图；
   -- 电子版网站的正文图片是版面缩略图，不取。
   dated image = case (dayFromUrl pageUrl, dayFromUrl image) of
@@ -159,6 +159,9 @@ hashName text = showHex (T.foldl' step 14695981039346656037 text) ""
  where
   step :: Word64 -> Char -> Word64
   step acc c = (acc `xor` fromIntegral (ord c)) * 1099511628211
+
+dedupe :: (Eq a) => [a] -> [a]
+dedupe = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
 
 firstJustM :: [IO (Maybe a)] -> IO (Maybe a)
 firstJustM [] = pure Nothing

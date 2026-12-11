@@ -1,15 +1,31 @@
--- | 配置文件 aya.json。
+{- | 配置文件 @aya.toml@。
+
+键一律用下划线风格；写错或多余的键直接报错。流水线各步的设置各占一张表：
+@[pipeline]@ 决定跑哪些步骤、按什么顺序，@[copyedit]@、@[ideology]@、@[feature]@ 分别是
+语言编辑、编辑部理念与深度报道的设置。分区（@[[desks]]@）与版面（@[[boards]]@）也写在这里，
+版面的选稿标准逐条列出。
+-}
 module Aya.Config (
   Config (..),
+  Pipeline (..),
+  CopyeditConfig (..),
+  Replacement (..),
+  IdeologyConfig (..),
+  FeatureConfig (..),
   loadConfig,
   loadSources,
+  frontBoard,
 ) where
 
-import Aya.Json (fieldOptions)
+import Aya.Json (configOptions)
 import Aya.Llm (LlmConfig)
-import Aya.Types (Source, SourceFile (..))
+import Aya.Toml (decodeTomlFile)
+import Aya.Types (Board (..), Desk, Source, SourceFile (..))
+import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, genericParseJSON)
+import Data.List (nub)
 import Data.Text (Text)
+import Data.Text qualified as T
 import GHC.Generics (Generic)
 
 data Config = Config
@@ -17,7 +33,7 @@ data Config = Config
   , sourcesFile :: FilePath
   -- ^ 新闻源列表，相对于当前目录。
   , styleFile :: FilePath
-  -- ^ 写作规范，放进编辑的系统提示词。
+  -- ^ 写作规范，放进各编辑的系统提示词。
   , templateFile :: FilePath
   -- ^ Typst 报纸模板。
   , fetchImages :: Bool
@@ -40,19 +56,143 @@ data Config = Config
   , articleChars :: Int
   -- ^ 细读时正文最多保留的字符数。
   , maxTurns :: Int
-  -- ^ 一次智能体运行最多几轮模型请求。
+  -- ^ 分区编辑与主编一次运行最多几轮模型请求。
   , agentTimeoutMinutes :: Int
-  -- ^ 一次智能体运行的总时限，超时算作没有提交。
+  -- ^ 分区编辑与主编一次运行的总时限，超时算作没有提交。
   , outerKeywords :: [Text]
   -- ^ 外围源的条目要提到其中之一才交给智能体。不区分大小写；纯拉丁字母的词按整词匹配。
+  , newsValue :: [Text]
+  -- ^ 分区编辑判断新闻价值的通用标准，逐条列出。
+  , desks :: [Desk]
+  , boards :: [Board]
+  -- ^ 按版次排列，第一个是要闻版。
+  , pipeline :: Pipeline
+  , copyedit :: CopyeditConfig
+  , ideology :: IdeologyConfig
+  , feature :: FeatureConfig
   }
   deriving stock (Show, Generic)
 
 instance FromJSON Config where
-  parseJSON = genericParseJSON fieldOptions
+  parseJSON = genericParseJSON configOptions
+
+-- | 主编交版之后依次运行的步骤：@feature@（深度报道）、@ideology@（编辑部理念）、@copyedit@（语言编辑）。
+newtype Pipeline = Pipeline {steps :: [Text]}
+  deriving stock (Show, Generic)
+
+instance FromJSON Pipeline where
+  parseJSON = genericParseJSON configOptions
+
+-- | 语言编辑：先按 @replace@ 做固定替换，再由模型逐版通读改稿。
+data CopyeditConfig = CopyeditConfig
+  { model :: Maybe Text
+  , thinkingLevel :: Maybe Text
+  -- ^ 覆盖思考强度。
+  -- ^ 覆盖主模型，写成“提供商:模型”。
+  , rules :: [Text]
+  -- ^ 写作规范之外的改稿要求，逐条列出。
+  , replace :: [Replacement]
+  , concurrency :: Int
+  -- ^ 同时改几版。
+  , maxTurns :: Int
+  , timeoutMinutes :: Int
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON CopyeditConfig where
+  parseJSON = genericParseJSON configOptions
+
+-- | 固定替换：@from@ 一律换成 @to@。@to@ 里本来就包含 @from@ 时，已经是 @to@ 的地方不再替换。
+data Replacement = Replacement
+  { from :: Text
+  , to :: Text
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON Replacement where
+  parseJSON = genericParseJSON configOptions
+
+-- | 编辑部理念：本报的立场与方针。这一步按理念调整要闻版、加编者按，并撰写署名评论。
+data IdeologyConfig = IdeologyConfig
+  { model :: Maybe Text
+  , thinkingLevel :: Maybe Text
+  -- ^ 覆盖思考强度。
+  , statement :: Text
+  -- ^ 办报理念，一段话。
+  , principles :: [Text]
+  -- ^ 编辑原则。
+  , priorities :: [Text]
+  -- ^ 优先关注的议题，按先后排列。
+  , avoid :: [Text]
+  -- ^ 不做的事。
+  , column :: Text
+  -- ^ 评论的栏目名。
+  , byline :: Text
+  -- ^ 评论的署名。
+  , minChars :: Int
+  , maxChars :: Int
+  -- ^ 评论的字数范围。
+  , editorNotes :: Int
+  -- ^ 编者按最多几条；0 表示不加。
+  , rerankFront :: Bool
+  -- ^ 是否按理念重排要闻版、改选头条。
+  , maxTurns :: Int
+  , timeoutMinutes :: Int
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON IdeologyConfig where
+  parseJSON = genericParseJSON configOptions
+
+-- | 深度报道：选一个议题，检索公开信息，写成一篇有背景、有分析的长稿，单独占一版。
+data FeatureConfig = FeatureConfig
+  { model :: Maybe Text
+  , thinkingLevel :: Maybe Text
+  -- ^ 覆盖思考强度。
+  , topic :: Maybe Text
+  -- ^ 指定议题；不设置时由深度报道编辑从当期稿件里选。
+  , candidates :: [Text]
+  -- ^ 不指定议题时优先考虑的方向。
+  , board :: Text
+  -- ^ 版名。
+  , page :: Int
+  -- ^ 排在第几版。
+  , byline :: Text
+  -- ^ 署名。
+  , minChars :: Int
+  , maxChars :: Int
+  , engines :: [Text]
+  -- ^ 检索来源：@items@（当日采集的条目）、@news@（必应新闻）、@wikipedia@（维基百科）。
+  , wikipediaLangs :: [Text]
+  , newsMarket :: Text
+  -- ^ 必应新闻的市场，例如 @zh-CN@、@en-US@。
+  , searchBudget :: Int
+  -- ^ 最多检索几次。
+  , readBudget :: Int
+  -- ^ 最多细读几个网页。
+  , excludeDomains :: [Text]
+  -- ^ 不采用的网站（外宣与流亡媒体等），检索结果里直接去掉。
+  , maxTurns :: Int
+  , timeoutMinutes :: Int
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON FeatureConfig where
+  parseJSON = genericParseJSON configOptions
+
+knownSteps :: [Text]
+knownSteps = ["feature", "ideology", "copyedit"]
 
 loadConfig :: FilePath -> IO Config
-loadConfig path = eitherDecodeFileStrict path >>= either (fail . (("读取配置 " <> path <> " 失败：") <>)) pure
+loadConfig path = do
+  config <- decodeTomlFile path >>= either (fail . ("读取配置失败：" <>)) pure
+  let unknown = [s | s <- config.pipeline.steps, s `notElem` knownSteps]
+      boardNames = map (.name) config.boards
+  unless (null unknown) (fail ("未知的流水线步骤：" <> T.unpack (T.intercalate "、" unknown) <> "；可用的有 " <> T.unpack (T.intercalate "、" knownSteps)))
+  when (length config.boards < 2) (fail "至少要配置两个版面")
+  when (nub boardNames /= boardNames) (fail "版面名称有重复")
+  when (config.feature.board `elem` boardNames) (fail "深度报道的版名不能与新闻版面重名")
+  pure config
 
 loadSources :: FilePath -> IO [Source]
 loadSources path = do
@@ -60,3 +200,9 @@ loadSources path = do
   case decoded of
     Left problem -> fail ("读取新闻源 " <> path <> " 失败：" <> problem)
     Right (SourceFile sources) -> pure sources
+
+-- | 要闻版：配置里的第一个版面。
+frontBoard :: Config -> Text
+frontBoard config = case config.boards of
+  first : _ -> first.name
+  [] -> "要闻"

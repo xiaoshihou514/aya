@@ -1,21 +1,23 @@
--- | 命令行：采集、出报、冒烟测试。
+-- | 命令行：采集、出报、单独运行流水线、重新排版、冒烟测试。
 module Aya.Cli (runCli) where
 
 import Aya.Agents
 import Aya.Article (newReader)
 import Aya.Collect (Collection (..), SourceStat (..), collect)
 import Aya.Config
+import Aya.Assemble (assemble, fallbackLayout)
+import Aya.Edition (Edition (..))
 import Aya.Http (newHttp)
 import Aya.Images (illustrate)
+import Aya.Json (readJson, writeJson)
 import Aya.Llm
 import Aya.Paper
-import Aya.Types (Filed (..), Item (..), Layout (..), Ring (..))
+import Aya.Pipeline (runPipeline, stepNames)
+import Aya.Runtime (Env (..))
+import Aya.Types (Desk (..), Item (..), Ring (..))
 import Aya.Typst (typesetPaper)
 import Control.Monad (forM, unless, when)
-import Data.Aeson (FromJSON, ToJSON, eitherDecodeFileStrict)
 import Data.IORef (newIORef)
-import Data.Aeson.Encode.Pretty (encodePretty)
-import Data.ByteString.Lazy qualified as BL
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -25,26 +27,41 @@ import Data.Text.IO qualified as TIO
 import Data.Time
 import Data.Void (Void)
 import Luwu qualified as L
-import Luwu.Ai qualified as AI
 import Luwu.Agent.Tool qualified as LT
+import Luwu.Ai qualified as AI
 import Options.Applicative
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO (stderr)
 
 data Command
   = Collect
   | Run RunOptions
+  | Steps FilePath StepOptions
   | Smoke (Maybe Text)
   | Render FilePath
+
+-- | 换模型的参数，出报与单独运行流水线共用。
+data ModelOptions = ModelOptions
+  { modelOverride :: Maybe Text
+  , fallbackOverride :: Maybe Text
+  , noFallback :: Bool
+  }
 
 data RunOptions = RunOptions
   { collectionFile :: Maybe FilePath
   , desksFile :: Maybe FilePath
-  , modelOverride :: Maybe Text
-  , fallbackOverride :: Maybe Text
-  , noFallback :: Bool
+  , editorFile :: Maybe FilePath
+  , models :: ModelOptions
   , onlyDesks :: [Text]
+  , onlySteps :: [Text]
+  , skipSteps :: Bool
+  }
+
+data StepOptions = StepOptions
+  { input :: Maybe FilePath
+  , stepModels :: ModelOptions
+  , chosenSteps :: [Text]
   }
 
 data Options = Options
@@ -61,22 +78,35 @@ parser =
  where
   options =
     Options
-      <$> strOption (long "config" <> short 'c' <> metavar "文件" <> value "aya.json" <> showDefault <> help "配置文件")
+      <$> strOption (long "config" <> short 'c' <> metavar "文件" <> value "aya.toml" <> showDefault <> help "配置文件（TOML）")
       <*> optional (strOption (long "out" <> short 'o' <> metavar "目录" <> help "输出目录：采集结果、稿件、配图、Typst 源码与 PDF 都放在这里；默认是 out/<日期>"))
       <*> hsubparser
         ( command "collect" (info (pure Collect) (progDesc "只采集，写出 collection.json"))
-            <> command "run" (info (Run <$> runOptions) (progDesc "采集并出报（可复用已有的采集结果）"))
-            <> command "render" (info (Render <$> strArgument (metavar "目录")) (progDesc "用目录里已有的 collection.json、desks.json、editor.json 重新排版，不调用模型"))
+            <> command "run" (info (Run <$> runOptions) (progDesc "采集并出报（可复用已有的采集结果、分区稿件与主编编排）"))
+            <> command "steps" (info (Steps <$> strArgument (metavar "目录") <*> stepOptions) (progDesc "在已有的一期上单独运行流水线的步骤，再出版"))
+            <> command "render" (info (Render <$> strArgument (metavar "目录")) (progDesc "用目录里的 edition.json 重新取图、排版，不调用模型"))
             <> command "smoke" (info (Smoke <$> optional (strArgument (metavar "模型"))) (progDesc "用一次工具调用检查模型接入"))
         )
+  modelOptions =
+    ModelOptions
+      <$> optional (strOption (long "model" <> metavar "模型" <> help "覆盖配置里的主模型，写成“提供商:模型”"))
+      <*> optional (strOption (long "fallback" <> metavar "模型" <> help "覆盖配置里的备用模型"))
+      <*> switch (long "no-fallback" <> help "不使用备用模型")
+  stepHelp = "（可重复）：" <> T.unpack (T.intercalate "、" [name <> "（" <> label <> "）" | (name, label) <- stepNames])
   runOptions =
     RunOptions
       <$> optional (strOption (long "collection" <> metavar "文件" <> help "复用已有的 collection.json，不再采集"))
-      <*> optional (strOption (long "desks" <> metavar "文件" <> help "复用已有的 desks.json，只重跑主编（需同时给出 --collection）"))
-      <*> optional (strOption (long "model" <> metavar "模型" <> help "覆盖配置里的主模型，写成“提供商:模型”"))
-      <*> optional (strOption (long "fallback" <> metavar "模型" <> help "覆盖配置里的备用模型"))
-      <*> switch (long "no-fallback" <> help "不使用备用模型")
+      <*> optional (strOption (long "desks" <> metavar "文件" <> help "复用已有的 desks.json，不再运行分区编辑（需同时给出 --collection）"))
+      <*> optional (strOption (long "editor" <> metavar "文件" <> help "复用已有的 editor.json，不再运行主编（需同时给出 --collection 与 --desks）"))
+      <*> modelOptions
       <*> many (strOption (long "desk" <> metavar "分区" <> help "只运行这些分区（可重复），用于调试"))
+      <*> many (strOption (long "step" <> metavar "步骤" <> help ("只运行这些流水线步骤，按给出的顺序" <> stepHelp)))
+      <*> switch (long "no-steps" <> help "不运行流水线，主编交版后直接出版")
+  stepOptions =
+    StepOptions
+      <$> optional (strOption (long "from" <> metavar "文件" <> help "输入的基础信息，默认是目录里的 edition.base.json"))
+      <*> modelOptions
+      <*> many (strOption (long "step" <> metavar "步骤" <> help ("要运行的步骤，按给出的顺序；默认按配置" <> stepHelp)))
 
 runCli :: IO ()
 runCli = do
@@ -89,13 +119,19 @@ runCli = do
       summarize result
     Smoke identifier -> smoke config identifier
     Run runOpts -> runEdition config runOpts
+    Steps directory stepOpts -> runSteps config directory stepOpts
     Render directory -> do
-      let load :: (FromJSON a) => FilePath -> IO a
-          load name = eitherDecodeFileStrict (directory </> name) >>= either (fail . ((name <> "：") <>)) pure
-      result <- load "collection.json"
-      deskReports <- load "desks.json"
-      editorReport <- load "editor.json"
-      publish config directory result deskReports editorReport
+      saved <- doesFileExist (directory </> "edition.json")
+      edition <-
+        if saved
+          then readJson (directory </> "edition.json")
+          else do
+            -- 旧的输出目录没有 edition.json，由采集结果、分区稿件与主编编排生成。
+            result <- readJson (directory </> "collection.json")
+            deskReports <- readJson (directory </> "desks.json")
+            editorReport <- readJson (directory </> "editor.json")
+            pure (baseEdition config result deskReports editorReport)
+      publish config directory edition
 
 -- | 采集并写出到当天的目录。
 collectNow :: Config -> IO Collection
@@ -125,20 +161,22 @@ summarize result = do
     TIO.putStrLn "时间窗内为空："
     mapM_ (\s -> TIO.putStrLn ("  " <> s.name <> "（解析出 " <> tshow s.fetched <> " 条）")) silent
 
--- | 出一期日报。
-runEdition :: Config -> RunOptions -> IO ()
-runEdition baseConfig runOpts = do
-  let base = baseConfig.llm
-      llmConfig =
+-- | 按命令行换模型。
+withModels :: ModelOptions -> Config -> Config
+withModels opts config =
+  config
+    { llm =
         base
-          { primaryModel = fromMaybe base.primaryModel runOpts.modelOverride
-          , fallbackModel = if runOpts.noFallback then Nothing else maybe base.fallbackModel Just runOpts.fallbackOverride
+          { primaryModel = fromMaybe base.primaryModel opts.modelOverride
+          , fallbackModel = if opts.noFallback then Nothing else maybe base.fallbackModel Just opts.fallbackOverride
           }
-      config = baseConfig{llm = llmConfig}
-  result <- case runOpts.collectionFile of
-    Just path -> eitherDecodeFileStrict path >>= either (fail . ("读取采集结果失败：" <>)) pure
-    Nothing -> collectNow config
-  summarize result
+    }
+ where
+  base = config.llm
+
+-- | 准备智能体的运行环境。
+newEnv :: Config -> Collection -> IO Env
+newEnv config result = do
   llm <- newLlm config.llm
   primary <- resolveModel llm config.llm.primaryModel
   fallback <- forM config.llm.fallbackModel (resolveModel llm)
@@ -146,60 +184,86 @@ runEdition baseConfig runOpts = do
   reader <- newReader http config.articleChars
   primaryFailures <- newIORef 0
   styleGuide <- TIO.readFile config.styleFile
-  let everything = result.items <> result.outerRest
-      env =
-        Env
-          { config
-          , access = llm
-          , reader
-          , collection = result
-          , itemsById = Map.fromList [(item.itemId, item) | item <- everything]
-          , primary
-          , fallback
-          , primaryFailures
-          , style = styleGuide
-          }
+  pure
+    Env
+      { config
+      , access = llm
+      , reader
+      , collection = result
+      , itemsById = Map.fromList [(item.itemId, item) | item <- result.items <> result.outerRest]
+      , primary
+      , fallback
+      , primaryFailures
+      , style = styleGuide
+      , http
+      }
+
+-- | 出一期日报：采集、分区编辑、主编、流水线、出版。
+runEdition :: Config -> RunOptions -> IO ()
+runEdition baseConfig runOpts = do
+  let config = withModels runOpts.models baseConfig
+  result <- case runOpts.collectionFile of
+    Just path -> readJson path
+    Nothing -> collectNow config
+  summarize result
+  env <- newEnv config result
   directory <- editionDirectory config result
   deskReports <- case runOpts.desksFile of
-    Just path -> eitherDecodeFileStrict path >>= either (fail . ("读取分区稿件失败：" <>)) pure
+    Just path -> readJson path
     Nothing -> do
       reports <- sortOn (\r -> (deskOrder r.desk, r.part)) <$> runDesks env runOpts.onlyDesks
       writeJson (directory </> "desks.json") reports
       pure reports
-  editorReport <- runEditor env deskReports
-  writeJson (directory </> "editor.json") editorReport
-  publish config directory result deskReports editorReport
+  editorReport <- case runOpts.editorFile of
+    Just path -> readJson path
+    Nothing -> do
+      report <- runEditor env deskReports
+      writeJson (directory </> "editor.json") report
+      pure report
+  let base = baseEdition config result deskReports editorReport
+      steps = if runOpts.skipSteps then [] else if null runOpts.onlySteps then config.pipeline.steps else runOpts.onlySteps
+  writeJson (directory </> "edition.base.json") base
+  final <- runPipeline env directory steps base
+  publish config directory final
  where
-  deskOrder name = length (takeWhile (\d -> d.deskName /= name) desks)
+  deskOrder name = length (takeWhile (\d -> d.name /= name) baseConfig.desks)
 
+-- | 在已有的一期上单独运行流水线的步骤。
+runSteps :: Config -> FilePath -> StepOptions -> IO ()
+runSteps baseConfig directory stepOpts = do
+  let config = (withModels stepOpts.stepModels baseConfig){outputOverride = Just directory}
+      steps = if null stepOpts.chosenSteps then config.pipeline.steps else stepOpts.chosenSteps
+  result <- readJson (directory </> "collection.json")
+  start <- readJson (fromMaybe (directory </> "edition.base.json") stepOpts.input)
+  env <- newEnv config result
+  final <- runPipeline env directory steps start
+  publish config directory final
 
--- | 由采集结果、分区稿件与主编编排出版：Markdown 与 Typst 报纸。
-publish :: Config -> FilePath -> Collection -> [DeskReport] -> EditorReport -> IO ()
-publish config directory result deskReports editorReport = do
-  let itemsById = Map.fromList [(item.itemId, item) | item <- result.items <> result.outerRest]
-      filed = concatMap (.stories) deskReports
-      (layout, usedFallback) = case editorReport.layout of
-        Just published -> (published, False)
-        Nothing -> (fallbackLayout filed, True)
-  finishedAt <- getCurrentTime
-  let unillustrated =
-        Paper
-          { masthead = "東亞視界"
-          , subtitle = "幻想乡新闻社 出版"
-          , dateText = longDate result.editionDay
-          , editor = "射命丸文"
-          , commentaryTitle = layout.commentaryTitle
-          , commentary = layout.commentary
-          , pages = resolvePages (Map.fromList [(f.storyId, f) | f <- filed]) itemsById layout
-          , colophon = colophonLines result deskReports editorReport usedFallback finishedAt
-          }
-      markdownPath = directory </> "report.md"
-  paper <-
+-- | 由采集结果、分区稿件与主编编排生成基础信息。主编没有交版时按建议版面直接拼版。
+baseEdition :: Config -> Collection -> [DeskReport] -> EditorReport -> Edition
+baseEdition config result deskReports editorReport =
+  assemble config.boards itemsById filed layout result.editionDay (colophonLines result deskReports editorReport usedFallback)
+ where
+  itemsById = Map.fromList [(item.itemId, item) | item <- result.items <> result.outerRest]
+  filed = concatMap (.stories) deskReports
+  (layout, usedFallback) = case editorReport.layout of
+    Just published -> (published, False)
+    Nothing -> (fallbackLayout config.boards filed, True)
+
+-- | 出版：配图，写出 edition.json，再输出 Markdown 与 Typst 报纸。
+publish :: Config -> FilePath -> Edition -> IO ()
+publish config directory edition = do
+  illustrated <-
     if config.fetchImages
       then do
         http <- newHttp
-        illustrate http directory unillustrated
-      else pure unillustrated
+        illustrate http directory edition
+      else pure edition
+  writeJson (directory </> "edition.json") illustrated
+  finishedAt <- getCurrentTime
+  let stamp = "出版时间：" <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M" (utcToLocalTime (hoursToTimeZone 8) finishedAt)) <> "（东八区）。"
+      paper = paperOf "東亞視界" "幻想乡新闻社 出版" "射命丸文" [stamp] illustrated
+      markdownPath = directory </> "report.md"
   TIO.writeFile markdownPath (renderMarkdown paper)
   TIO.putStrLn ("日报已写入 " <> T.pack markdownPath)
   typeset <- typesetPaper config.templateFile directory paper
@@ -252,25 +316,21 @@ smoke config identifier = do
   TIO.putStrLn ("回答：" <> T.strip (T.concat replies))
   when (isJust state.errorMessage) (TIO.putStrLn ("错误：" <> fromMaybe "" state.errorMessage))
 
-writeJson :: (ToJSON a) => FilePath -> a -> IO ()
-writeJson path = BL.writeFile path . encodePretty
-
 tshow :: (Show a) => a -> Text
 tshow = T.pack . show
 
 -- | 报纸末尾的“本期说明”。
-colophonLines :: Collection -> [DeskReport] -> EditorReport -> Bool -> UTCTime -> [Text]
-colophonLines result reports editorReport usedFallback finishedAt =
+colophonLines :: Collection -> [DeskReport] -> EditorReport -> Bool -> [Text]
+colophonLines result reports editorReport usedFallback =
   [ "采集：主体源 " <> count core <> " 个（失败 " <> count (failed core) <> " 个），外围源 " <> count outer <> " 个（失败 "
       <> count (failed outer) <> " 个）；时间窗内标题 " <> tshow (sum (map (.fresh) stats)) <> " 条，交给编辑 "
       <> tshow (sum (map (.kept) stats)) <> " 条（外围源按关键词预筛）。"
   , "分区编辑：" <> T.intercalate "；" [deskLabel r | r <- reports] <> "。"
   , "主编：" <> (if usedFallback then "未能交版，按分区稿件的建议版面直接拼版" else editorReport.model) <> "。"
-  , "词元用量：输入约 " <> tshow inputTotal <> "，输出约 " <> tshow outputTotal <> "。"
+  , "分区编辑与主编的词元用量：输入约 " <> tshow inputTotal <> "，输出约 " <> tshow outputTotal <> "。"
   ]
     <> [ "备用模型与问题记录：" <> T.intercalate "；" problems <> "。" | not (null problems) ]
     <> [ "未能抓取：" <> T.intercalate "、" [s.name <> "（" <> fromMaybe "" s.failure <> "）" | s <- stats, isJust s.failure] <> "。" | any (isJust . (.failure)) stats ]
-    <> [ "生成时间：" <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M" (utcToLocalTime (hoursToTimeZone 8) finishedAt)) <> "（东八区）。" ]
  where
   stats = result.stats
   core = [s | s <- stats, s.ring == Core]

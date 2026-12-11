@@ -28,9 +28,11 @@ library
   exposed-modules:
     Aya.Agents
     Aya.Article
+    Aya.Assemble
     Aya.Cli
     Aya.Collect
     Aya.Config
+    Aya.Edition
     Aya.Feed
     Aya.Http
     Aya.Images
@@ -38,7 +40,15 @@ library
     Aya.Llm
     Aya.Log
     Aya.Paper
+    Aya.Pipeline
+    Aya.Runtime
+    Aya.Search
+    Aya.Steps.Common
+    Aya.Steps.Copyedit
+    Aya.Steps.Feature
+    Aya.Steps.Ideology
     Aya.Time
+    Aya.Toml
     Aya.Types
     Aya.Typst
   build-depends:
@@ -66,11 +76,14 @@ library
     , optparse-applicative
     , process
     , regex-tdfa
+    , scientific
     , stm
     , tagsoup
     , text
     , time
     , tls
+    , toml-parser ^>=2.0.2
+    , vector
 
 executable aya
   import:           shared

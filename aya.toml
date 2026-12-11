@@ -1,0 +1,287 @@
+# 射命丸文（aya）的配置。键用下划线风格，写错或多余的键会直接报错。
+
+sources_file = "sources.json"
+style_file = "prompts/写作规范.md"
+template_file = "templates/paper.typ"
+fetch_images = true
+output_dir = "out"
+
+# 采集
+window_hours = 24
+fetch_concurrency = 24
+max_items_per_source = 50
+
+# 分区编辑与主编
+max_headlines_per_run = 450
+desk_concurrency = 3
+desk_read_budget = 6
+editor_read_budget = 6
+article_chars = 3500
+max_turns = 6
+agent_timeout_minutes = 15
+
+# 外围源（东亚以外）的条目要提到其中之一才交给编辑。不区分大小写；纯拉丁字母的词按整词匹配。
+outer_keywords = [
+  "China", "Chinese", "Beijing", "Xi Jinping", "Taiwan", "Taiwanese", "Taipei", "Hong Kong", "Macau", "Macao",
+  "Japan", "Japanese", "Tokyo", "Takaichi", "Korea", "Korean", "Seoul", "Pyongyang", "Kim Jong Un",
+  "Mongolia", "Vietnam", "Vietnamese", "Hanoi", "Thailand", "Thai", "Bangkok", "Philippines", "Philippine", "Filipino", "Manila",
+  "Indonesia", "Indonesian", "Jakarta", "Prabowo", "Malaysia", "Malaysian", "Anwar Ibrahim", "Singapore", "Myanmar", "Cambodia", "Laos", "Brunei", "Timor-Leste",
+  "ASEAN", "Asia-Pacific", "Indo-Pacific", "South China Sea", "East China Sea", "Taiwan Strait",
+  "Huawei", "TikTok", "ByteDance", "BYD", "Xiaomi", "DeepSeek", "Alibaba", "Tencent", "Shein", "Temu", "TSMC", "Samsung", "SK Hynix", "Hyundai", "Toyota", "Sony", "Nintendo", "SoftBank", "rare earth", "rare earths", "yuan", "yen",
+  "Chine", "chinois", "chinoise", "Pékin", "Japon", "japonais", "Corée", "Taïwan", "Asie",
+  "chinesisch", "chinesische", "chinesischen", "Peking", "japanisch", "japanische", "Korea", "Südkorea", "Nordkorea", "Asien",
+  "chino", "china", "Pekín", "Japón", "japonés", "Corea", "Taiwán", "Asia", "chinesa", "chinês", "Pequim", "Japão", "Coreia", "Ásia", "Cina", "cinese", "Giappone",
+  "Китай", "Китая", "Китаем", "КНР", "Пекин", "Си Цзиньпин", "Япони", "Корея", "Кореи", "КНДР", "Тайван", "Вьетнам", "АСЕАН", "Азиатско",
+  "Çin", "Japonya", "Kore", "Tayvan",
+  "الصين", "صيني", "بكين", "اليابان", "كوريا", "تايوان", "آسيا",
+  "چین", "ژاپن", "کره",
+]
+
+# 分区编辑判断新闻价值的通用标准。各版自己的标准写在下面的 [[boards]] 里。
+news_value = [
+  "重要性：事件影响的范围与程度。",
+  "时效性：最近 24 小时内的新进展，胜过旧事重提。",
+  "显著性：涉及的国家、机构与人物的分量。",
+  "接近性：与东亚、东南亚读者的利害关系。",
+  "体育、娱乐、天气、一般社会案件，除非影响重大，否则不选。",
+]
+
+################################################################################
+# 模型
+################################################################################
+
+[llm]
+primary_model = "local-proxy:gpt-5.6-luna"
+fallback_model = "local-proxy:cursor/grok-4.7"
+thinking_level = "xhigh"
+max_tokens = 24000
+timeout_ms = 300000
+max_retries = 3
+
+# OpenAI 兼容的反代。不写 api_key_env 时不发送密钥。
+[[llm.proxies]]
+id = "local-proxy"
+base_url = "http://127.0.0.1:10100/v1"
+context_window = 200000
+models = ["cursor/grok-4.7", { id = "gpt-5.6-luna", reasoning = true }]
+
+################################################################################
+# 分区：按地区采写。ring 为 outer 的分区负责全部外围源。
+################################################################################
+
+[[desks]]
+name = "中国大陆"
+code = "CN"
+regions = ["中国大陆"]
+ring = "core"
+focus = "中国大陆的政治、外交、经济、军事、科技与社会"
+
+[[desks]]
+name = "中国港澳台"
+code = "HT"
+regions = ["中国香港", "中国台湾"]
+ring = "core"
+focus = "中国香港、中国澳门、中国台湾，以及两岸关系"
+
+[[desks]]
+name = "日本"
+code = "JP"
+regions = ["日本"]
+ring = "core"
+focus = "日本的政治、外交、经济、社会，以及日本与周边国家的关系"
+
+[[desks]]
+name = "朝鲜半岛"
+code = "KR"
+regions = ["朝鲜半岛"]
+ring = "core"
+focus = "韩国、朝鲜及半岛局势"
+
+[[desks]]
+name = "东南亚"
+code = "SEA"
+regions = ["东南亚"]
+ring = "core"
+focus = "东南亚各国（越南、泰国、菲律宾、印尼、马来西亚、新加坡、缅甸、柬埔寨、老挝、文莱、东帝汶）以及东盟"
+
+[[desks]]
+name = "外部视角"
+code = "EXT"
+regions = []
+ring = "outer"
+focus = "东亚以外的媒体如何报道东亚"
+
+################################################################################
+# 版面：按版次排列，第一个是要闻版。criteria 是选稿标准，逐条写进分区编辑与主编的提示词。
+# min_stories、max_stories 是每版编排的篇数（含简讯）；outer = true 的版面只收外部视角的稿件。
+################################################################################
+
+[[boards]]
+name = "要闻"
+duty = "全区最重要的新闻，第一条是全报头条"
+min_stories = 4
+max_stories = 6
+outer = false
+criteria = [
+  "入选：影响整个东亚或牵动大国关系的事件；一国全局性的重大政策、选举与高层人事；重大突发事件与灾难。",
+  "优先：多国媒体共同关注、后续影响大的事件。",
+  "不选：一国内部的程序性事务、例行会议与表态，除非引起地区反应。",
+  "头条比较各事件对整个东亚的影响，而不是在本国的热度。",
+]
+
+[[boards]]
+name = "经济民生"
+duty = "宏观经济政策、物价、就业与收入、消费、住房、社会保障、医疗、教育、人口与养老，以及政府的民生政策"
+min_stories = 5
+max_stories = 12
+outer = false
+criteria = [
+  "入选：宏观经济政策与数据（增长、物价、就业、收入、消费）；住房、社会保障、医疗、教育、人口与养老；政府出台的民生措施。",
+  "优先：涉及人数多、直接影响居民生活的政策与数据；有具体数字、能说明变化幅度的稿件。",
+  "不选：单个企业的经营消息（放经济科技版）；没有新数据、新政策的泛泛议论。",
+]
+
+[[boards]]
+name = "时政外交"
+duty = "各国和地区的内政（选举、立法、政府人事、施政），双边与多边外交"
+min_stories = 5
+max_stories = 12
+outer = false
+criteria = [
+  "入选：选举、立法、政府施政与人事；双边与多边外交，首脑与外长会晤，协议签署。",
+  "优先：有明确结果（通过、签署、任命、表决）的进展，胜过表态与预告。",
+  "不选：没有新进展的例行表态；纯礼节性的会见。",
+]
+
+[[boards]]
+name = "经济科技"
+duty = "金融市场、汇率、贸易与关税、产业与企业，科技与网络安全"
+min_stories = 5
+max_stories = 12
+outer = false
+criteria = [
+  "入选：金融市场、汇率与货币政策；贸易、关税与出口管制；产业与重要企业；科技研发、数字经济与网络安全。",
+  "优先：影响产业链与跨国贸易的措施；涉及多国的企业与技术竞争。",
+  "不选：一般的企业营销、产品发布与股价涨跌。",
+]
+
+[[boards]]
+name = "安全社会"
+duty = "军事、国防、领土与海洋争端、公共安全，法治、社会事件与文化"
+min_stories = 5
+max_stories = 12
+outer = false
+criteria = [
+  "入选：军事与国防动态，领土与海洋争端，公共安全与重大事故；法治与司法；影响较大的社会事件与文化。",
+  "优先：涉及地区安全格局的军事动态；有官方通报或权威信息的事件。",
+  "不选：一般刑事案件、娱乐与体育新闻，除非影响重大。",
+]
+
+[[boards]]
+name = "国际视野"
+duty = "东亚以外的媒体如何报道东亚，以及源头不在东亚、但影响东亚的事件"
+min_stories = 4
+max_stories = 10
+outer = true
+criteria = [
+  "入选：东亚以外主流媒体对东亚的报道与评论；源头不在东亚、但影响东亚的事件，例如美欧的对华政策、关税与制裁、地区冲突的牵连。",
+  "优先：能体现外国媒体独特立场或独家信息的报道。",
+  "不选：只是顺带提到东亚的报道。",
+]
+
+################################################################################
+# 流水线：主编交版之后依次运行。可用的步骤：
+#   feature   深度报道：选一个议题，检索公开信息，写成单独一版的长稿
+#   ideology  编辑部理念：按本报理念重排要闻版、加编者按、撰写评论
+#   copyedit  语言编辑：固定替换、标点规范，再由模型逐版改稿
+# 语言编辑放在最后，连同深度报道与评论一起改。
+################################################################################
+
+[pipeline]
+steps = ["feature", "ideology", "copyedit"]
+
+[feature]
+# topic = "中日关系与东海局势"   # 指定议题；不写时从当期稿件里选
+candidates = []                   # 不指定议题时优先考虑的方向
+board = "深度报道"
+page = 2                          # 排在第几版
+byline = "本报记者 射命丸文"
+min_chars = 2500
+max_chars = 4000
+engines = ["items", "news", "wikipedia"]
+wikipedia_langs = ["zh", "en", "ja", "ko"]
+news_market = "zh-CN"
+search_budget = 14
+read_budget = 10
+max_turns = 16
+timeout_minutes = 30
+# 不采信的网站：外宣与流亡媒体等。带斜杠的按地址前缀匹配，否则按域名（含子域名）匹配。
+exclude_domains = [
+  "ntdtv.com", "ntd.com", "epochtimes.com", "soundofhope.org", "secretchina.com", "aboluowang.com",
+  "rfa.org", "voachinese.com", "voacantonese.com", "rfi.fr/cn", "bbc.com/zhongwen", "bbc.co.uk/zhongwen",
+  "dw.com/zh", "cn.nytimes.com", "cgtn.com", "rt.com", "sputniknews.com", "meduza.io", "nhk.or.jp/nhkworld",
+]
+
+[ideology]
+column = "东亚时评"
+byline = "射命丸文"
+min_chars = 700
+max_chars = 1000
+editor_notes = 3
+rerank_front = true
+max_turns = 4
+timeout_minutes = 15
+statement = """
+《東亞視界》立足东亚、面向中文读者，以区域的眼光看待东亚与东南亚的事务：关心的是这片土地上各国人民的安全、发展与福祉，而不是任何一国的得失。本报相信事实是评论的基础，对话与合作是化解分歧的正途，经济与民生是衡量政策的最终尺度。"""
+principles = [
+  "事实为先：评论建立在可以核实的事实之上，区分事实与观点，不以立场代替证据。",
+  "区域视角：从对整个东亚的影响出发判断事件的分量，不以单一国家的视角代替区域视角。",
+  "和平与合作：主张通过对话、协商与多边机制管控分歧，警惕军事对抗与阵营化的升级。",
+  "以人为本：把政策对普通人的就业、物价、住房、养老与安全的影响放在重要位置。",
+  "兼听各方：平衡呈现相关各方的立场，批评就事论事，不作人身攻击，不用煽动性语言。",
+]
+priorities = [
+  "地区安全与大国关系",
+  "经济、贸易与产业链",
+  "民生：物价、就业、住房、人口与养老",
+  "科技与产业竞争",
+  "区域合作：东盟、中日韩合作与区域经济一体化",
+  "公共卫生、灾害与气候",
+]
+avoid = [
+  "不为任何政府、政党或企业做宣传。",
+  "不用煽动民族情绪的语言。",
+  "不以未经证实的传闻作论据。",
+  "不作没有事实依据的预测。",
+  "不把复杂问题简化为善恶对立。",
+]
+
+[copyedit]
+thinking_level = "medium"         # 改稿不需要最高的思考强度；不写时用 llm.thinking_level
+concurrency = 3
+max_turns = 3
+timeout_minutes = 15
+rules = [
+  "病句：成分残缺或赘余、搭配不当、语序不当、句式杂糅、指代不明。",
+  "错别字、“的”“地”“得”的用法；标点按国家标准，中文用全角标点，引号用“”，书名号只用于报刊、书籍、文件等。",
+  "译名：外国人名、地名、机构名用新华社译名，同一篇里前后一致。",
+  "称谓：地区称谓按写作规范，标题与正文写“中国台湾”“中国香港”“中国澳门”，电头写城市名。",
+  "立足点：本报不是任何一国的报纸，不写“我国”“我军”“我省”“本国”，改写国名、机构名。",
+  "数字：统计数字用阿拉伯数字，较大的数用“万”“亿”作单位，年份写全。",
+  "书面语：口语词改书面语；删去“据悉”“值得一提的是”一类赘语；同一来源只交代一次。",
+  "标题：主题是实题，简洁准确，不用问号、感叹号，末尾不加句号。",
+  "翻译腔：改掉生硬的直译，例如“在……方面”“进行了……”“作出了……的决定”一类冗长结构。",
+]
+# 程序直接做的固定替换。to 里包含 from 时，已经是 to 的地方不再替换。
+replace = [
+  { from = "北韩", to = "朝鲜" },
+  { from = "南韩", to = "韩国" },
+  { from = "南朝鲜", to = "韩国" },
+  { from = "北朝鲜", to = "朝鲜" },
+  { from = "川普", to = "特朗普" },
+  { from = "普丁", to = "普京" },
+  { from = "寮国", to = "老挝" },
+  { from = "汶莱", to = "文莱" },
+  { from = "纽西兰", to = "新西兰" },
+  { from = "义大利", to = "意大利" },
+]

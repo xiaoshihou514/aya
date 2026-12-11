@@ -1,8 +1,9 @@
 // 《東亞視界》的版式。数据来自同目录的 paper.json，由 aya 生成。
 // 稿件文字一律以字符串形式放进版面，不当作 Typst 标记解析。
+// 版面分两种：新闻版（kind 为 news）与深度报道版（kind 为 feature）。
 //
 // 可读性的取舍：内页三栏、行距放宽；每一版在 10.5 到 8.6 磅之间取排得进一页的最大正文字号，
-// 8.6 磅仍排不下就续到下一页。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
+// 8.6 磅、去掉配图仍排不下时，从最后一篇起把消息改作简讯。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
 // 候补用完仍有空余时，正文再放大到 12 磅以内。
 // 标题字号随正文按比例缩放。
 
@@ -112,7 +113,7 @@
         par(text(weight: "bold", fill: red, "各方说法"))
         for x in shown {
           par({
-            link(x.url, text(weight: "bold", fill: ink, x.name))
+            link(x.url, text(weight: "bold", fill: ink, x.media))
             "　"
             x.note
           })
@@ -120,22 +121,33 @@
         if others.len() > 0 {
           par({
             "另有"
-            others.map(x => link(x.url, x.name)).join("、")
+            others.map(x => link(x.url, x.media)).join("、")
             "报道。"
           })
         }
       } else {
         par({
           text(weight: "bold", "来源　")
-          sources.map(x => link(x.url, x.name)).join("　")
+          sources.map(x => link(x.url, x.media)).join("　")
         })
       }
     })
   }
 }
 
-// 电头、导语、主体、背景、来源。
+// 编者按：浅底、左侧红线，楷体。
+#let editor-note(note) = block(width: 100%, fill: tint, inset: (x: 6pt, y: 5pt), stroke: (left: 2pt + red), below: 0.7em, {
+  set par(first-line-indent: 0pt)
+  set text(font: kai)
+  text(font: sans, weight: "bold", fill: red, size: 0.9em, "编者按")
+  h(0.5em)
+  note
+})
+
+// 编者按、电头、导语、主体、背景、来源。
 #let story-text(s) = {
+  let note = opt(s, "editor_note")
+  if note != none { editor-note(note) }
   par({
     text(weight: "bold", "本报" + s.dateline + "综合电")
     h(0.5em)
@@ -203,7 +215,7 @@
   b.lead
   if b.sources.len() > 0 {
     h(0.4em)
-    text(size: 0.8em, fill: muted, "（" + b.sources.map(x => x.name).join("、") + "）")
+    text(size: 0.8em, fill: muted, "（" + b.sources.map(x => x.media).join("、") + "）")
   }
 })
 
@@ -228,31 +240,32 @@
   for p in data.pages.slice(1) {
     v(5pt)
     par(text(font: sans, weight: "bold", size: 9.5pt, fill: red, "第" + str(p.number) + "版　" + p.board))
-    for s in p.stories.slice(0, calc.min(3, p.stories.len())) {
-      par(text(size: 9.5pt, s.headline))
+    if p.kind == "feature" {
+      par(text(size: 9.5pt, p.feature.headline))
+    } else {
+      for s in p.stories.slice(0, calc.min(3, p.stories.len())) {
+        par(text(size: 9.5pt, s.headline))
+      }
     }
   }
 })
 
-// 东亚时评：头版底部通栏，标题在上，正文平衡地分成三栏，末尾署名配头像。
-#let commentary-box = block(width: 100%, breakable: true, fill: tint, inset: (x: 12pt, y: 10pt), above: 1.4em, stroke: (top: 2pt + red), {
+// 评论：头版底部通栏，栏目名与标题在上，正文平衡地分成三栏，末尾署名；主编署名的配头像。
+#let commentary-box(o) = block(width: 100%, breakable: true, fill: tint, inset: (x: 12pt, y: 10pt), above: 1.4em, stroke: (top: 2pt + red), {
   set par(first-line-indent: 0pt)
-  label-text("东亚时评", size: 1.2em)
+  label-text(o.column, size: 1.2em)
   v(4pt)
-  par(justify: false, text(weight: 900, size: 2em, data.commentary_title))
+  par(justify: false, text(weight: 900, size: 2em, o.title))
   v(6pt)
   set text(font: kai, size: 1.05em)
   set par(leading: 0.85em, spacing: 0.85em, first-line-indent: (amount: 2em, all: true), justify: true)
   balanced-columns(3, {
-    for p in data.commentary { par(p) }
-    // 署名旁放主编的头像。
-    align(right, grid(
-      columns: 2,
-      column-gutter: 2mm,
-      align: horizon,
-      text(weight: "bold", "射命丸文"),
-      image("icon.png", height: 10mm),
-    ))
+    for p in o.paragraphs { par(p) }
+    align(right, if o.byline == data.editor {
+      grid(columns: 2, column-gutter: 2mm, align: horizon, text(weight: "bold", o.byline), image("icon.png", height: 10mm))
+    } else {
+      text(weight: "bold", o.byline)
+    })
   })
 })
 
@@ -427,7 +440,10 @@
       stories: rest,
       head-size: 1.7em,
       seed: index-box,
-      bottom: block(width: 100%, inset: (top: 1em), { commentary-box; briefs-block(p.briefs + extra, 3) }),
+      bottom: block(width: 100%, inset: (top: 1em), {
+        for o in data.opinions.slice(0, calc.min(1, data.opinions.len())) { commentary-box(o) }
+        briefs-block(p.briefs + extra, 3)
+      }),
     )
   } else {
     (
@@ -454,11 +470,33 @@
   candidates.at(hi)
 }
 
-#let render-page(p) = {
-  [#metadata((board: p.board, number: p.number)) <board>]
+// 把最后 k 篇消息改作简讯（只排标题与导语）。
+#let demote(p, k) = {
+  if k == 0 { return p }
+  let n = p.stories.len()
+  let q = p
+  q.stories = p.stories.slice(0, n - k)
+  q.briefs = p.stories.slice(n - k) + p.briefs
+  q
+}
+
+#let render-page(page) = {
+  [#metadata((board: page.board, number: page.number)) <board>]
   layout(region => {
     // 在给定字号与补入的简讯下，量出栏上方、栏下方与各栏的自然高度。
     let limit = region.height / 1pt - 2
+    let measure-with(p, size, extra, config) = {
+      let parts = page-parts(p, extra, lead-image: config.lead)
+      let top = measure(block(width: region.width, at-size(size, parts.top))).height / 1pt
+      let bottom = measure(block(width: region.width, at-size(size, parts.bottom))).height / 1pt
+      let plan = plan-columns(parts, 3, region.width, size, config.ratio, config.keep, limit - top - bottom)
+      top + bottom + plan.natural
+    }
+    // 零、去掉全部配图、用最小字号仍排不下时，从最后一篇起把消息改作简讯，直到排得下。
+    let bare = (ratio: 0, keep: 0, lead: false)
+    let n0 = page.stories.len()
+    let k = range(0, calc.max(n0, 1)).find(k => measure-with(demote(page, k), body-sizes.last(), (), bare) <= limit)
+    let p = demote(page, if k == none { 0 } else { k })
     let measure-page(size, extra, config) = {
       let parts = page-parts(p, extra, lead-image: config.lead)
       let top = measure(block(width: region.width, at-size(size, parts.top))).height / 1pt
@@ -509,11 +547,91 @@
       if m.plan.cols.any(c => c.len() > 0) { render-columns(m.plan, target, size) },
       block(width: 100%, at-size(size, m.parts.bottom)),
     )
-    [#metadata((board: p.board, size: repr(size), ratio: config.ratio, keep: config.keep, lead: config.lead, extra: count, natural: m.total, limit: limit)) <fill>]
+    [#metadata((board: p.board, size: repr(size), ratio: config.ratio, keep: config.keep, lead: config.lead, extra: count, demoted: k, natural: m.total, limit: limit)) <fill>]
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 深度报道版：通栏标题、提要，正文三栏，大事记与参考材料排在正文之后。
+// 在 11.5 到 8.6 磅之间取排得进一页的最大正文字号；8.6 磅仍排不下就续到下一页。
+// ---------------------------------------------------------------------------
+
+#let feature-head(f) = {
+  set par(first-line-indent: 0pt)
+  v(4pt)
+  head(f, 3.2em, centered: true)
+  v(4pt)
+  align(center, text(font: sans, size: 0.85em, fill: muted, f.byline))
+  v(6pt)
+  block(width: 100%, fill: tint, inset: (x: 12pt, y: 9pt), stroke: (top: 1.2pt + red, bottom: 1.2pt + red), {
+    set text(font: kai, size: 1.12em)
+    set par(justify: true, leading: 0.75em)
+    text(font: sans, weight: "bold", fill: red, size: 0.85em, "提要")
+    h(0.6em)
+    f.summary
+  })
+  v(10pt)
+}
+
+#let feature-body(f) = {
+  let img = opt(f, "image")
+  if img != none {
+    // 配图在第一栏顶端，最多占栏宽的 0.75 倍高。
+    layout(size => {
+      let h = calc.min(size.width * img.height / img.width, size.width * 0.75)
+      figure-block(img, h)
+    })
+  }
+  for c in f.chapters {
+    block(above: 1.1em, below: 0.6em, sticky: true, {
+      set par(first-line-indent: 0pt)
+      text(font: sans, weight: "bold", fill: red, size: 1.15em, c.heading)
+    })
+    for p in c.paragraphs { par(p) }
+  }
+  if f.timeline.len() > 0 {
+    block(width: 100%, above: 1.4em, fill: tint, inset: 8pt, stroke: (top: 1.2pt + red), {
+      set par(first-line-indent: 0pt, justify: false, leading: 0.6em, spacing: 0.55em)
+      label-text("大事记", size: 1.05em)
+      v(3pt)
+      for m in f.timeline {
+        par({ text(weight: "bold", m.date); h(0.5em); m.event })
+      }
+    })
+  }
+  if f.sources.len() > 0 {
+    block(width: 100%, above: 1.2em, {
+      set par(first-line-indent: 0pt, justify: false, leading: 0.5em, spacing: 0.45em)
+      set text(size: 0.78em, fill: muted)
+      text(weight: "bold", fill: red, "参考材料")
+      for x in f.sources {
+        par({ link(x.url, text(weight: "bold", fill: ink, x.media)); "　"; x.title })
+      }
+    })
+  }
+}
+
+#let render-feature(p) = {
+  [#metadata((board: p.board, number: p.number)) <board>]
+  let f = p.feature
+  let last = p.number == data.pages.len()
+  layout(region => {
+    let limit = region.height / 1pt - 2
+    let whole(size) = at-size(size, { feature-head(f); balanced-columns(3, feature-body(f)); if last { colophon } })
+    let fits(size) = measure(block(width: region.width, whole(size))).height / 1pt <= limit
+    let sizes = range(0, 59).map(i => 11.5pt - i * 0.05pt)
+    let chosen = largest-fitting(sizes, fits)
+    if chosen != none {
+      whole(chosen)
+    } else {
+      // 一页排不下：正文用最小字号，三栏自然续到下一页。
+      at-size(sizes.last(), { feature-head(f); columns(3, gutter: gutter, feature-body(f)); if last { colophon } })
+    }
+    [#metadata((board: p.board, size: repr(chosen))) <fill>]
   })
 }
 
 #for (i, p) in data.pages.enumerate() {
   if i > 0 { pagebreak() }
-  render-page(p)
+  if p.kind == "feature" { render-feature(p) } else { render-page(p) }
 }

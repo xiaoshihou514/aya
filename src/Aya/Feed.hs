@@ -10,6 +10,7 @@ module Aya.Feed (
   parseCctv,
   cleanText,
   htmlToText,
+  elementText,
 ) where
 
 import Aya.Http (resolveUrl)
