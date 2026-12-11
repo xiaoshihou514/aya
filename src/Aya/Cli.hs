@@ -51,6 +51,7 @@ data RunOptions = RunOptions
 
 data Options = Options
   { configFile :: FilePath
+  , outDir :: Maybe FilePath
   , subcommand :: Command
   }
 
@@ -63,6 +64,7 @@ parser =
   options =
     Options
       <$> strOption (long "config" <> short 'c' <> metavar "文件" <> value "aya.json" <> showDefault <> help "配置文件")
+      <*> optional (strOption (long "out" <> short 'o' <> metavar "目录" <> help "输出目录：采集结果、稿件、配图、Typst 源码与 PDF 都放在这里；默认是 out/<日期>"))
       <*> hsubparser
         ( command "collect" (info (pure Collect) (progDesc "只采集，写出 collection.json"))
             <> command "run" (info (Run <$> runOptions) (progDesc "采集并出报（可复用已有的采集结果）"))
@@ -81,7 +83,8 @@ parser =
 runCli :: IO ()
 runCli = do
   opts <- execParser parser
-  config <- loadConfig opts.configFile
+  loaded <- loadConfig opts.configFile
+  let config = loaded{outputOverride = opts.outDir}
   case opts.subcommand of
     Collect -> do
       result <- collectNow config
@@ -214,7 +217,9 @@ resolveModel llm identifier =
 
 editionDirectory :: Config -> Collection -> IO FilePath
 editionDirectory config result = do
-  let directory = config.outputDir </> formatTime defaultTimeLocale "%Y-%m-%d" result.editionDay
+  let directory = case config.outputOverride of
+        Just chosen -> chosen
+        Nothing -> config.outputDir </> formatTime defaultTimeLocale "%Y-%m-%d" result.editionDay
   createDirectoryIfMissing True directory
   pure directory
 

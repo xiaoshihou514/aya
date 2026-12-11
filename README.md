@@ -2,12 +2,12 @@
 
 射命丸文是幻想乡新闻社的主编。这个智能体每天抓取东亚、东南亚主流媒体的当日新闻，再从欧美、俄罗斯、南亚、中东、拉美、非洲等地的媒体里挑出与东亚有关的报道，整理成一期中文日报《東亞視界》。
 
-它是[白泽](https://github.com/xiaoshihou514/baize)（pi-ai 的 Haskell 迁移）与[陆吾](https://github.com/xiaoshihou514/luwu)（pi-agent-core 的 Haskell 迁移）的第一个使用者。作为使用者的感想见 [docs/使用感想.md](docs/使用感想.md)。
+它是[白泽](https://github.com/xiaoshihou514/baize)（pi-ai 的 Haskell 迁移）与[陆吾](https://github.com/xiaoshihou514/luwu)（pi-agent-core 的 Haskell 迁移）的第一个使用者。作为使用者的感想见 [使用感想.md](使用感想.md)。
 
 ## 流程
 
 1. **采集**（不经过模型）：并发抓取 `sources.json` 里的约 180 个源，包括 RSS、电子版版面、网页文章链接和央视的 JSONP 接口；只保留时间窗内的条目。外围源（东亚以外）的条目要先提到东亚才保留，关键词有多个语种，写在 `aya.json` 里。结果写进 `out/日期/collection.json`。
-2. **分区编辑按地区采写**：中国大陆、港澳台、日本、朝鲜半岛、东南亚、外部视角六个分区，各由一个陆吾智能体负责。它读本分区的标题，必要时用 `read_article` 细读正文，按消息体裁写成稿件：引题、主题、副题、电头、导语、主体、背景；次要的事件写成简讯。稿件用 `submit_stories` 提交，并注明建议的版面。标题太多的分区会拆成几次运行。
+2. **分区编辑按地区采写**：中国大陆、中国港澳台、日本、朝鲜半岛、东南亚、外部视角六个分区，各由一个陆吾智能体负责。它读本分区的标题，必要时用 `read_article` 细读正文，按消息体裁写成稿件：引题、主题、副题、电头、导语、主体、背景；次要的事件写成简讯。稿件用 `submit_stories` 提交，并注明建议的版面。标题太多的分区会拆成几次运行。
 3. **主编按版面编排**：射命丸文本人把各分区的稿件编进五个版：要闻、时政外交、经济科技、安全社会、国际视野。她选定全报头条和各版头条，合并不同分区写的同一事件，必要时改写标题，并写一篇署名的“东亚时评”，最后用 `publish_edition` 交版。主编可以用 `view_story` 看稿件全文，用 `search_items` 检索全部条目补充来源，用 `read_article` 核实。
 4. **出版**：程序按稿件编号和条目编号填入媒体名、原标题和链接，模型不经手任何链接。输出 Markdown 版 `report.md`，再用 Typst 模板排出报纸版式的 `report.pdf`。
 
@@ -46,22 +46,24 @@
 
 需要 GHC 9.14.2（或 9.12.4）与 cabal 3.18。白泽和陆吾通过 Git 标签引入，见 `cabal.project`。
 
+所有产物都写进一个输出目录，用全局参数 `--out` 指定（写在子命令之前）；不指定时是 `out/<日期>`。约定统一用 `out/<日期>`，`out/` 不进 git。
+
 ```sh
 cabal build
-export GEMINI_API_KEY=…                     # 用 Google 的模型时
-cabal run aya -- smoke                      # 用一次工具调用检查模型接入
+export GEMINI_API_KEY=…                                   # 用 Google 的模型时
+cabal run aya -- smoke                                    # 用一次工具调用检查模型接入
 cabal run aya -- smoke local-proxy:gpt-5.6-luna
-cabal run aya -- collect                    # 只采集
-cabal run aya -- run                        # 采集并出报
-cabal run aya -- run --collection out/2026-12-11/collection.json   # 复用采集结果
-cabal run aya -- run --model local-proxy:gpt-5.6-luna --no-fallback  # 指定模型
-cabal run aya -- render out/2026-12-11                              # 只重新排版，不调用模型
-cabal run aya -- run --desk 日本 --desk 东南亚                       # 只跑部分分区（调试用）
-cabal run aya -- run --collection out/2026-12-11/collection.json \
-                     --desks out/2026-12-11/desks.json             # 复用分区稿件，只重跑主编
+cabal run aya -- --out out/2026-12-11 collect             # 只采集
+cabal run aya -- --out out/2026-12-11 run                 # 采集并出报
+cabal run aya -- --out out/2026-12-11 run --collection out/2026-12-11/collection.json   # 复用采集结果
+cabal run aya -- --out out/2026-12-11 run --collection out/2026-12-11/collection.json \
+                                          --desks out/2026-12-11/desks.json          # 复用分区稿件，只重跑主编
+cabal run aya -- run --model local-proxy:gpt-5.6-luna --no-fallback                    # 指定模型
+cabal run aya -- run --desk 日本 --desk 东南亚                                          # 只跑部分分区（调试用）
+cabal run aya -- render out/2026-12-11                    # 用已有结果重新取图、排版，不调用模型
 ```
 
-一期日报大约需要 30 到 45 分钟：采集不到一分钟，七次分区编辑每次同时跑三个，最后一次主编。主模型超时会额外占用时间，熔断后剩下的步骤直接用备用模型。示例见 [docs/示例报纸-2026-12-11.pdf](docs/示例报纸-2026-12-11.pdf) 与 [docs/示例日报-2026-12-11.md](docs/示例日报-2026-12-11.md)。
+一期日报大约需要 30 到 45 分钟：采集不到一分钟，七次分区编辑每次同时跑三个，最后一次主编。主模型超时会额外占用时间，熔断后剩下的步骤直接用备用模型。
 
 ## 配置
 
@@ -94,10 +96,11 @@ cabal run aya -- run --collection out/2026-12-11/collection.json \
 
 ## 产物
 
-`out/日期/` 下有：
+输出目录（默认 `out/<日期>`）下有：
 
-- `collection.json`：采集结果；
+- `collection.json`：采集到的全部新闻条目与各源的采集情况；
 - `desks.json`：各分区的稿件、所用模型、问题记录与词元用量；
 - `editor.json`：主编的编排与评论；
-- `paper.json`、`paper.typ`、`images/`：排版用的数据、模板与配图；
-- `report.md`、`report.pdf`：Markdown 版与报纸版。
+- `images/`：从原文网页取到的配图；
+- `paper.json`、`paper.typ`：排版用的数据与 Typst 源码，可以直接 `typst compile paper.typ` 重新编译；
+- `report.pdf`、`report.md`：报纸版与 Markdown 版。

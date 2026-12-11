@@ -19,11 +19,13 @@ data Config = Config
   , styleFile :: FilePath
   -- ^ 写作规范，放进编辑的系统提示词。
   , templateFile :: FilePath
+  -- ^ Typst 报纸模板。
   , fetchImages :: Bool
   -- ^ 是否从原文网页取配图。
-  -- ^ Typst 报纸模板。
   , outputDir :: FilePath
-  -- ^ 每期的产物放在它下面以日期命名的目录里。
+  -- ^ 默认的输出位置：每期放在它下面以日期命名的目录里。
+  , outputOverride :: Maybe FilePath
+  -- ^ 命令行的 @--out@ 指定的输出目录，不从配置文件读。
   , windowHours :: Int
   -- ^ 只收这么多小时以内的条目。
   , fetchConcurrency :: Int
