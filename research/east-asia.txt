@@ -1,0 +1,128 @@
+# 中国大陆
+人民日报电子版|http://paper.people.com.cn/rmrb/pc/layout/202612/11/node_01.html|html
+光明日报电子版|https://epaper.gmw.cn/gmrb/html/2026-12/11/nbs.D110000gmrb_01.htm|html
+经济日报电子版|http://paper.ce.cn/pc/layout/202612/11/node_01.html|html
+解放军报电子版|http://www.81.cn/szb_223187/szbxq/index.html?paperName=jfjb&paperDate=2026-12-11|html
+求是网|http://www.qstheory.cn/|html
+求是杂志目录|http://www.qstheory.cn/qs/mulu.htm|html
+光明网|https://www.gmw.cn/|html
+新华网|https://www.news.cn/|html
+人民网国际|http://world.people.com.cn/|html
+央视新闻|https://news.cctv.com/2019/07/gaiban/cmsdatainterface/page/world_1.jsonp|html:"url":"([^"]+)"
+中国日报中文|https://cn.chinadaily.com.cn/|html
+环球网|https://www.huanqiu.com/|html
+中新网滚动|https://www.chinanews.com.cn/rss/scroll-news.xml
+澎湃|https://www.thepaper.cn/|html
+观察者网|https://www.guancha.cn/|html
+外交部发言人|https://www.mfa.gov.cn/web/fyrbt_673021/jzhsl_673025/|html
+国台办|http://www.gwytb.gov.cn/xwdt/xwfb/wyly/|html
+国防部|http://www.mod.gov.cn/gfbw/xwfyr/index.html|html
+中国政府网要闻|https://www.gov.cn/yaowen/liebiao/|html
+# 香港 澳门
+香港电台本地|https://rthk.hk/rthk/news/rss/c_expressnews_clocal.xml
+香港电台两岸|https://rthk.hk/rthk/news/rss/c_expressnews_greaterchina.xml
+香港电台国际|https://rthk.hk/rthk/news/rss/c_expressnews_cinternational.xml
+香港政府新闻网|https://www.news.gov.hk/tc/common/html/topstories.rss.xml
+明报即时|https://news.mingpao.com/rss/ins/s00001.xml
+文汇报|https://www.wenweipo.com/|html
+大公报|https://www.takungpao.com/|html
+星岛|https://std.stheadline.com/|html
+南华早报中国|https://www.scmp.com/rss/4/feed
+南华早报香港|https://www.scmp.com/rss/2/feed
+澳门日报|http://www.macaodaily.com/html/2026-12/11/node_2.htm|html
+# 台湾
+中央社政治|https://feeds.feedburner.com/rsscna/politics
+中央社两岸|https://feeds.feedburner.com/rsscna/mainland
+中央社国际|https://feeds.feedburner.com/rsscna/intworld
+联合新闻网|https://udn.com/rssfeed/news/2/6638?ch=news
+自由时报|https://news.ltn.com.tw/rss/all.xml
+中时|https://www.chinatimes.com/rss/realtimenews.xml
+公视|https://news.pts.org.tw/xml/newsfeed.xml
+# 日本
+NHK主要|https://www.nhk.or.jp/rss/news/cat0.xml
+NHK政治|https://www.nhk.or.jp/rss/news/cat4.xml
+NHK经济|https://www.nhk.or.jp/rss/news/cat5.xml
+NHK国际|https://www.nhk.or.jp/rss/news/cat6.xml
+每日新闻|https://mainichi.jp/rss/etc/mainichi-flash.rss
+产经新闻|https://www.sankei.com/arc/outboundfeeds/rss/?outputType=xml
+产经国际|https://www.sankei.com/arc/outboundfeeds/rss/category/world/?outputType=xml
+读卖新闻|https://www.yomiuri.co.jp/feed/
+朝日新闻|https://www.asahi.com/rss/asahi/newsheadlines.rdf
+日经|https://www.nikkei.com/rss/|html
+时事通信|https://www.jiji.com/rss/ranking.rdf
+时事通信速报|https://www.jiji.com/jc/list?g=news|html
+共同通信|https://www.kyodo.co.jp/feed/
+47NEWS|https://www.47news.jp/|html
+东京新闻|https://www.tokyo-np.co.jp/|html
+首相官邸|https://www.kantei.go.jp/index-jnews.rdf
+外务省|https://www.mofa.go.jp/mofaj/press/kaiken/index.html|html
+# 韩国 朝鲜 蒙古
+韩联社全部|https://www.yna.co.kr/rss/news.xml
+韩联社朝鲜|https://www.yna.co.kr/rss/northkorea.xml
+韩联社国际|https://www.yna.co.kr/rss/international.xml
+朝鲜日报|https://www.chosun.com/arc/outboundfeeds/rss/?outputType=xml
+中央日报|https://www.joongang.co.kr/|html
+东亚日报|https://rss.donga.com/total.xml
+韩民族|https://www.hani.co.kr/rss/
+京乡|https://www.khan.co.kr/rss/rssdata/total_news.xml
+韩国经济|https://www.hankyung.com/feed/all-news
+每日经济|https://www.mk.co.kr/rss/30000001/
+MBC|https://imnews.imbc.com/rss/news/news_00.xml
+SBS|https://news.sbs.co.kr/news/SectionRssFeed.do?sectionId=01
+KBS|https://news.kbs.co.kr/news/pc/main/main.html|html
+YTN|https://www.ytn.co.kr/_ln/0101_|html
+劳动新闻|http://www.rodong.rep.kp/ko/|html
+朝中社|http://www.kcna.kp/kp|html
+蒙通社|https://montsame.mn/mn/rss|
+# 越南
+越通社|https://www.vietnamplus.vn/rss/home.rss
+人民报越南|https://nhandan.vn/rss/home.rss
+人民军队报|https://www.qdnd.vn/rss/home.rss
+VnExpress|https://vnexpress.net/rss/tin-moi-nhat.rss
+青年报|https://tuoitre.vn/rss/tin-moi-nhat.rss
+青年报Thanh Nien|https://thanhnien.vn/rss/home.rss
+# 泰国
+曼谷邮报|https://www.bangkokpost.com/rss/data/topstories.xml
+泰国民族报|https://www.nationthailand.com/rss|
+泰国公共电视台|https://www.thaipbs.or.th/rss|
+泰叻报|https://www.thairath.co.th/rss/news
+民意报|https://www.matichon.co.th/feed
+Khaosod|https://www.khaosod.co.th/feed
+# 菲律宾
+菲律宾通讯社|https://www.pna.gov.ph/latest.rss
+问询者报|https://www.inquirer.net/fullfeed
+菲律宾星报|https://www.philstar.com/rss/headlines
+GMA|https://data.gmanetwork.com/gno/rss/news/feed.xml
+ABS-CBN|https://news.abs-cbn.com/rss/news
+Rappler|https://www.rappler.com/feed/
+# 印尼
+安塔拉|https://www.antaranews.com/rss/terkini.xml
+罗盘报|https://www.kompas.com/|html
+时代周刊印尼|https://rss.tempo.co/nasional
+Detik|https://news.detik.com/rss
+CNN印尼|https://www.cnnindonesia.com/nasional/rss
+共和国报|https://www.republika.co.id/rss
+雅加达邮报|https://www.thejakartapost.com/|html
+# 马来西亚
+马新社|https://www.bernama.com/bm/rssfeed.php
+星报|https://www.thestar.com.my/rss/News/Nation
+马来邮报|https://www.malaymail.com/feed/rss/malaysia
+星洲日报|https://www.sinchew.com.my/feed/
+马来西亚前锋报|https://www.utusan.com.my/feed/
+当今大马|https://www.malaysiakini.com/rss/en/news.rss
+# 新加坡
+亚洲新闻台|https://www.channelnewsasia.com/rssfeeds/8395986
+海峡时报|https://www.straitstimes.com/news/singapore/rss.xml
+海峡时报亚洲|https://www.straitstimes.com/news/asia/rss.xml
+联合早报|https://www.zaobao.com.sg/realtime/china|html
+联合早报新加坡|https://www.zaobao.com.sg/realtime/singapore|html
+# 缅甸 柬埔寨 老挝 文莱 东帝汶
+缅甸新光报|https://www.gnlm.com.mm/feed/
+缅甸十一媒体|https://elevenmyanmar.com/|html
+高棉时报|https://www.khmertimeskh.com/feed/
+柬埔寨新闻社|https://www.akp.gov.kh/|html
+Fresh News|https://freshnewsasia.com/index.php/en/?format=feed
+老挝通讯社|https://kpl.gov.la/En/Default.aspx|html
+万象时报|https://www.vientianetimes.org.la/|html
+婆罗洲公报|https://borneobulletin.com.bn/feed/
+东帝汶通讯社|https://en.tatoli.tl/feed/

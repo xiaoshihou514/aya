@@ -1,0 +1,9 @@
+dist-newstyle/
+dist-*/
+.ghc.environment.*
+cabal.project.local
+*.hi
+*.o
+out/
+research/__pycache__/
+research/*.result.txt

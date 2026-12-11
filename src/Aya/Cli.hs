@@ -1,0 +1,216 @@
+-- | 命令行：采集、出报、冒烟测试。
+module Aya.Cli (runCli) where
+
+import Aya.Agents
+import Aya.Article (newReader)
+import Aya.Collect (Collection (..), SourceStat (..), collect)
+import Aya.Config
+import Aya.Http (newHttp)
+import Aya.Llm
+import Aya.Report
+import Aya.Types (Edition, Item (..))
+import Control.Monad (forM, unless, when)
+import Data.Aeson (ToJSON, eitherDecodeFileStrict)
+import Data.Aeson.Encode.Pretty (encodePretty)
+import Data.ByteString.Lazy qualified as BL
+import Data.List (sortOn)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.IO qualified as TIO
+import Data.Time
+import Data.Void (Void)
+import Luwu qualified as L
+import Luwu.Ai.Content qualified as LC
+import Luwu.Ai.Message qualified as LM
+import Luwu.Ai.Model qualified as LMo
+import Luwu.Agent.Tool qualified as LT
+import Options.Applicative
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO (stderr)
+
+data Command
+  = Collect
+  | Run RunOptions
+  | Smoke (Maybe Text)
+
+data RunOptions = RunOptions
+  { collectionFile :: Maybe FilePath
+  , modelOverride :: Maybe Text
+  , fallbackOverride :: Maybe Text
+  , noFallback :: Bool
+  , onlyDesks :: [Text]
+  }
+
+data Options = Options
+  { configFile :: FilePath
+  , subcommand :: Command
+  }
+
+parser :: ParserInfo Options
+parser =
+  info
+    (options <**> helper)
+    (fullDesc <> progDesc "射命丸文：抓取东亚与东南亚主流媒体的当日新闻，整理成中文日报《文々。新聞》。")
+ where
+  options =
+    Options
+      <$> strOption (long "config" <> short 'c' <> metavar "文件" <> value "aya.json" <> showDefault <> help "配置文件")
+      <*> hsubparser
+        ( command "collect" (info (pure Collect) (progDesc "只采集，写出 collection.json"))
+            <> command "run" (info (Run <$> runOptions) (progDesc "采集并出报（可复用已有的采集结果）"))
+            <> command "smoke" (info (Smoke <$> optional (strArgument (metavar "模型"))) (progDesc "用一次工具调用检查模型接入"))
+        )
+  runOptions =
+    RunOptions
+      <$> optional (strOption (long "collection" <> metavar "文件" <> help "复用已有的 collection.json，不再采集"))
+      <*> optional (strOption (long "model" <> metavar "模型" <> help "覆盖配置里的主模型"))
+      <*> optional (strOption (long "fallback" <> metavar "模型" <> help "覆盖配置里的备用模型"))
+      <*> switch (long "no-fallback" <> help "不使用备用模型")
+      <*> many (strOption (long "desk" <> metavar "分区" <> help "只运行这些分区（可重复），用于调试"))
+
+runCli :: IO ()
+runCli = do
+  opts <- execParser parser
+  config <- loadConfig opts.configFile
+  case opts.subcommand of
+    Collect -> do
+      result <- collectNow config
+      summarize result
+    Smoke identifier -> smoke config identifier
+    Run runOpts -> runEdition config runOpts
+
+-- | 采集并写出到当天的目录。
+collectNow :: Config -> IO Collection
+collectNow config = do
+  sources <- loadSources config.sourcesFile
+  http <- newHttp
+  now <- getCurrentTime
+  result <- collect config http sources now
+  directory <- editionDirectory config result
+  writeJson (directory </> "collection.json") result
+  TIO.hPutStrLn stderr ("采集结果已写入 " <> T.pack (directory </> "collection.json"))
+  pure result
+
+summarize :: Collection -> IO ()
+summarize result = do
+  let stats = result.stats
+      failed = [s | s <- stats, isJust s.failure]
+      silent = [s | s <- stats, isNothing s.failure, s.fresh == 0]
+  TIO.putStrLn ("源 " <> tshow (length stats) <> " 个，失败 " <> tshow (length failed) <> " 个，时间窗内为空 " <> tshow (length silent) <> " 个")
+  TIO.putStrLn ("交给编辑的条目 " <> tshow (length result.items) <> " 条，外围未入选 " <> tshow (length result.outerRest) <> " 条")
+  let byRegion = Map.fromListWith (+) [(s.region, s.kept) | s <- stats]
+  mapM_ (\(region, n) -> TIO.putStrLn ("  " <> region <> "：" <> tshow n)) (Map.toList byRegion)
+  unless (null failed) do
+    TIO.putStrLn "失败："
+    mapM_ (\s -> TIO.putStrLn ("  " <> s.name <> "：" <> fromMaybe "" s.failure)) failed
+  unless (null silent) do
+    TIO.putStrLn "时间窗内为空："
+    mapM_ (\s -> TIO.putStrLn ("  " <> s.name <> "（解析出 " <> tshow s.fetched <> " 条）")) silent
+
+-- | 出一期日报。
+runEdition :: Config -> RunOptions -> IO ()
+runEdition baseConfig runOpts = do
+  let base = baseConfig.llm
+      llmConfig =
+        base
+          { primaryModel = fromMaybe base.primaryModel runOpts.modelOverride
+          , fallbackModel = if runOpts.noFallback then Nothing else maybe base.fallbackModel Just runOpts.fallbackOverride
+          }
+      config = baseConfig{llm = llmConfig}
+  result <- case runOpts.collectionFile of
+    Just path -> eitherDecodeFileStrict path >>= either (fail . ("读取采集结果失败：" <>)) pure
+    Nothing -> collectNow config
+  summarize result
+  llm <- newLlm config.llm
+  primary <- resolveModel llm config.llm.primaryModel
+  fallback <- forM config.llm.fallbackModel (resolveModel llm)
+  http <- newHttp
+  reader <- newReader http config.articleChars
+  let everything = result.items <> result.outerRest
+      env =
+        Env
+          { config
+          , access = llm
+          , reader
+          , collection = result
+          , itemsById = Map.fromList [(item.itemId, item) | item <- everything]
+          , primary
+          , fallback
+          }
+  directory <- editionDirectory config result
+  deskReports <- sortOn (\r -> (deskOrder r.desk, r.part)) <$> runDesks env runOpts.onlyDesks
+  writeJson (directory </> "desks.json") deskReports
+  editorReport <- runEditor env deskReports
+  writeJson (directory </> "editor.json") editorReport
+  let (edition, usedFallback) = case editorReport.edition of
+        Just published -> (published, False)
+        Nothing -> (fallbackEdition deskReports, True)
+  writeJson (directory </> "edition.json") (edition :: Edition)
+  finishedAt <- getCurrentTime
+  let report =
+        renderReport
+          ReportMeta
+            { collection = result
+            , itemsById = env.itemsById
+            , deskReports
+            , editorReport
+            , usedFallbackEdition = usedFallback
+            , finishedAt
+            }
+          edition
+      path = directory </> "report.md"
+  TIO.writeFile path report
+  TIO.putStrLn ("日报已写入 " <> T.pack path)
+ where
+  deskOrder name = length (takeWhile (\d -> d.deskName /= name) desks)
+
+resolveModel :: Llm -> Text -> IO (Text, LMo.Model)
+resolveModel llm identifier =
+  lookupModel llm identifier >>= \case
+    Just model -> pure (identifier, model)
+    Nothing -> fail ("找不到模型：" <> T.unpack identifier)
+
+editionDirectory :: Config -> Collection -> IO FilePath
+editionDirectory config result = do
+  let directory = config.outputDir </> formatTime defaultTimeLocale "%Y-%m-%d" result.editionDay
+  createDirectoryIfMissing True directory
+  pure directory
+
+-- | 冒烟测试：一次工具调用的往返。
+smoke :: Config -> Maybe Text -> IO ()
+smoke config identifier = do
+  let chosen = fromMaybe config.llm.primaryModel identifier
+  let base = config.llm
+  llm <- newLlm base{primaryModel = chosen, fallbackModel = Nothing}
+  (_, model) <- resolveModel llm chosen
+  let clock = L.agentTool "clock" "查询某个城市的当前时间" L.anyParams \_ _ _ _ ->
+        pure (LT.toolResult [LC.mkText "东京时间 08:15"])
+      tool = either (error . show) id (L.compileTool clock)
+      opts :: L.AgentOptions Void
+      opts =
+        (L.defaultOptions llm.streamFn)
+          { L.initialState =
+              L.emptyInitialState
+                { L.initialModel = Just model
+                , L.initialSystemPrompt = Just "你是简洁的助手。"
+                , L.initialTools = Just [tool]
+                }
+          }
+  agent <- L.newAgent opts
+  L.prompt agent (L.TextPrompt "东京现在几点？请先调用 clock 工具。" [])
+  state <- L.agentState agent
+  let replies = [LC.contentText "" m.assistantContent | LM.MAssistant m <- state.messages]
+      called = not (null [() | LM.MToolResult _ <- state.messages])
+  TIO.putStrLn ("模型：" <> chosen)
+  TIO.putStrLn ("调用了工具：" <> if called then "是" else "否")
+  TIO.putStrLn ("回答：" <> T.strip (T.concat replies))
+  when (isJust state.errorMessage) (TIO.putStrLn ("错误：" <> fromMaybe "" state.errorMessage))
+
+writeJson :: (ToJSON a) => FilePath -> a -> IO ()
+writeJson path = BL.writeFile path . encodePretty
+
+tshow :: (Show a) => a -> Text
+tshow = T.pack . show

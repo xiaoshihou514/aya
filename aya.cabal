@@ -1,0 +1,79 @@
+cabal-version:      3.0
+name:               aya
+version:            0.1.0
+synopsis:           射命丸文：抓取东亚与东南亚主流媒体的当日新闻，整理成中文日报
+license:            MIT
+author:             xiaoshihou514
+build-type:         Simple
+tested-with:        GHC ==9.14.2
+
+common shared
+  default-language: GHC2024
+  default-extensions:
+    BlockArguments
+    DuplicateRecordFields
+    OverloadedRecordDot
+    OverloadedStrings
+  ghc-options:
+    -Wall
+    -Wcompat
+    -Widentities
+    -Wincomplete-record-updates
+    -Wincomplete-uni-patterns
+    -Wredundant-constraints
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:
+    Aya.Agents
+    Aya.Article
+    Aya.Cli
+    Aya.Collect
+    Aya.Config
+    Aya.Feed
+    Aya.Http
+    Aya.Json
+    Aya.Llm
+    Aya.Log
+    Aya.Report
+    Aya.Time
+    Aya.Types
+  build-depends:
+    , aeson
+    , aeson-pretty
+    , async
+    , base >=4.20 && <5
+    , baize-ai ^>=0.2.0
+    , baize-core ^>=0.2.0
+    , bytestring
+    , case-insensitive
+    , containers
+    , crypton-connection
+    , directory
+    , filepath
+    , http-client
+    , http-client-tls
+    , http-types
+    , luwu ^>=0.2.0
+    , luwu-ai ^>=0.2.0
+    , luwu-baize ^>=0.2.0
+    , luwu-schema ^>=0.2.0
+    , network-uri
+    , optparse-applicative
+    , process
+    , regex-tdfa
+    , stm
+    , tagsoup
+    , text
+    , time
+    , tls
+
+executable aya
+  import:           shared
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:
+    , aya
+    , base >=4.20 && <5
+  ghc-options:      -threaded -rtsopts "-with-rtsopts=-N"
