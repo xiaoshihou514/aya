@@ -11,6 +11,7 @@ import Aya.Report
 import Aya.Types (Edition, Item (..))
 import Control.Monad (forM, unless, when)
 import Data.Aeson (ToJSON, eitherDecodeFileStrict)
+import Data.IORef (newIORef)
 import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sortOn)
@@ -38,6 +39,7 @@ data Command
 
 data RunOptions = RunOptions
   { collectionFile :: Maybe FilePath
+  , desksFile :: Maybe FilePath
   , modelOverride :: Maybe Text
   , fallbackOverride :: Maybe Text
   , noFallback :: Bool
@@ -66,6 +68,7 @@ parser =
   runOptions =
     RunOptions
       <$> optional (strOption (long "collection" <> metavar "文件" <> help "复用已有的 collection.json，不再采集"))
+      <*> optional (strOption (long "desks" <> metavar "文件" <> help "复用已有的 desks.json，只重跑主编（需同时给出 --collection）"))
       <*> optional (strOption (long "model" <> metavar "模型" <> help "覆盖配置里的主模型"))
       <*> optional (strOption (long "fallback" <> metavar "模型" <> help "覆盖配置里的备用模型"))
       <*> switch (long "no-fallback" <> help "不使用备用模型")
@@ -129,6 +132,7 @@ runEdition baseConfig runOpts = do
   fallback <- forM config.llm.fallbackModel (resolveModel llm)
   http <- newHttp
   reader <- newReader http config.articleChars
+  primaryFailures <- newIORef 0
   let everything = result.items <> result.outerRest
       env =
         Env
@@ -139,10 +143,15 @@ runEdition baseConfig runOpts = do
           , itemsById = Map.fromList [(item.itemId, item) | item <- everything]
           , primary
           , fallback
+          , primaryFailures
           }
   directory <- editionDirectory config result
-  deskReports <- sortOn (\r -> (deskOrder r.desk, r.part)) <$> runDesks env runOpts.onlyDesks
-  writeJson (directory </> "desks.json") deskReports
+  deskReports <- case runOpts.desksFile of
+    Just path -> eitherDecodeFileStrict path >>= either (fail . ("读取分区稿件失败：" <>)) pure
+    Nothing -> do
+      reports <- sortOn (\r -> (deskOrder r.desk, r.part)) <$> runDesks env runOpts.onlyDesks
+      writeJson (directory </> "desks.json") reports
+      pure reports
   editorReport <- runEditor env deskReports
   writeJson (directory </> "editor.json") editorReport
   let (edition, usedFallback) = case editorReport.edition of

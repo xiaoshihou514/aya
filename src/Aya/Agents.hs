@@ -30,7 +30,7 @@ import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem
 import Control.Exception (SomeException, bracket_, displayException, try)
 import Control.Monad (when)
-import Data.Aeson (FromJSON (..), Key, ToJSON (..), Value, genericToJSON, withObject, (.:))
+import Data.Aeson (FromJSON (..), Key, ToJSON (..), Value, genericParseJSON, genericToJSON, withObject, (.:))
 import Data.Char (isSpace, ord)
 import Data.IORef
 import Data.List (sortOn)
@@ -92,6 +92,8 @@ data Env = Env
   , itemsById :: Map.Map Text Item
   , primary :: (Text, LMo.Model)
   , fallback :: Maybe (Text, LMo.Model)
+  , primaryFailures :: IORef Int
+  -- ^ 本次运行里主模型不合格的次数。达到两次后，之后的运行直接用备用模型。
   }
 
 -- | 一次智能体运行的结果。
@@ -117,6 +119,9 @@ data DeskReport = DeskReport
 
 instance ToJSON DeskReport where
   toJSON = genericToJSON fieldOptions
+
+instance FromJSON DeskReport where
+  parseJSON = genericParseJSON fieldOptions
 
 data EditorReport = EditorReport
   { edition :: Maybe Edition
@@ -233,9 +238,10 @@ headlineLine item =
 runEditor :: Env -> [DeskReport] -> IO EditorReport
 runEditor env reports = do
   let known = Map.keysSet env.itemsById
+      supplied = sum [length r.stories | r <- reports]
       check edition =
         [ "头条只有 " <> tshow (length edition.headlines) <> " 条" | length edition.headlines < 3 ]
-          <> [ "各栏目合计只有 " <> tshow total <> " 条" | let total = sum (map (length . (.stories)) edition.sections), total < 8 ]
+          <> [ "各栏目合计只有 " <> tshow total <> " 条，分区稿件有 " <> tshow supplied <> " 条" | let total = sum (map (length . (.stories)) edition.sections), total < min 20 (supplied `div` 2) ]
           <> [ "缺少编者按" | T.null (T.strip edition.editorial) ]
           <> chineseProblems (edition.editorial : [s.title <> s.summary | s <- allStories edition])
       attempt model = do
@@ -269,8 +275,8 @@ editorSystemPrompt env =
     , ""
     , "各分区编辑已经交来稿件，每条稿件附有条目编号。请编排一期日报，规则如下："
     , "1. headlines 选 3 到 6 条全区最重要的新闻，可以来自任何分区；被选作头条的稿件不要在分区栏目里重复出现。"
-    , "2. sections 依次为：中国大陆、港澳台、日本、朝鲜半岛、东南亚。每栏 3 到 10 条，按重要性排列。desk 字段写栏目名。"
-    , "3. outside_view 放 2 到 8 条外部视角的稿件：东亚对外输出的新闻，或源头不在东亚但影响东亚的事件。"
+    , "2. sections 依次为：中国大陆、港澳台、日本、朝鲜半岛、东南亚。每栏 5 到 10 条，按重要性排列；分区编辑给出的重要性在 3 以上的稿件，除非与别的稿件重复，都应收入。desk 字段写栏目名。"
+    , "3. outside_view 放 3 到 8 条外部视角的稿件：东亚对外输出的新闻，或源头不在东亚但影响东亚的事件。"
     , "4. 不同分区写的同一事件要合并成一条，保留各方的 sources 与 note，并在 summary 里点明各方说法的差异。"
     , "5. 可以改写标题和摘要，使其更准确简洁，但不得编造事实、数字或引语。sources 里的 item_id 必须来自分区稿件或 search_items 的结果。"
     , "6. 可以用 search_items 查找其他媒体（包括未进入分区的外国媒体）对同一事件的报道并补进 sources；必要时用 read_article 核实，最多 " <> tshow env.config.editorReadBudget <> " 次。"
@@ -459,7 +465,7 @@ publishTool known slot =
                 "分区栏目"
             )
         )
-      , ("outside_view", S.Required (arrayOf storySchema 0 "外部视角，2 到 8 条"))
+      , ("outside_view", S.Required (arrayOf storySchema 0 "外部视角，3 到 8 条"))
       ]
 
 unknownIds :: Set.Set Text -> [Story] -> [Text]
@@ -474,36 +480,46 @@ unknownIds known stories = Set.toList (Set.fromList [ref.itemId | story <- stori
 -}
 withFallback :: Env -> Text -> ((Text, LMo.Model) -> IO (Run a)) -> (a -> [Text]) -> IO (Run a, [Text])
 withFallback env label attempt check = do
-  first <- attempt env.primary
-  let firstProblems = problemsOf first
-  if null firstProblems
-    then pure (first, [])
-    else case env.fallback of
-      Nothing -> pure (first, map (tagWith first) firstProblems)
-      Just backup -> do
-        say ("[" <> label <> "] " <> fst env.primary <> " 的产出不合格（" <> T.intercalate "；" firstProblems <> "），改用 " <> fst backup)
-        second <- attempt backup
-        let secondProblems = problemsOf second
-            notes = map (tagWith first) firstProblems <> map (tagWith second) secondProblems
-            combined run =
-              Run
-                { value = run.value
-                , modelName = run.modelName
-                , inputTokens = first.inputTokens + second.inputTokens
-                , outputTokens = first.outputTokens + second.outputTokens
-                , failure = run.failure
-                }
-        pure
-          if null secondProblems || isNothing first.value
-            then (combined second, notes)
-            else (combined first, notes)
+  failures <- readIORef env.primaryFailures
+  case env.fallback of
+    Just backup
+      | failures >= 2 -> do
+          say ("[" <> label <> "] " <> fst env.primary <> " 本次已 " <> tshow failures <> " 次不合格，直接使用 " <> fst backup)
+          run <- attempt backup
+          pure (run, map (tagWith run) (problemsOf run))
+    _ -> tryPrimary
  where
+  tryPrimary = do
+      first <- attempt env.primary
+      let firstProblems = problemsOf first
+      if null firstProblems
+        then pure (first, [])
+        else case env.fallback of
+          Nothing -> pure (first, map (tagWith first) firstProblems)
+          Just backup -> do
+            atomicModifyIORef' env.primaryFailures \n -> (n + 1, ())
+            say ("[" <> label <> "] " <> fst env.primary <> " 的产出不合格（" <> T.intercalate "；" firstProblems <> "），改用 " <> fst backup)
+            second <- attempt backup
+            let secondProblems = problemsOf second
+                notes = map (tagWith first) firstProblems <> map (tagWith second) secondProblems
+                combined run =
+                  Run
+                    { value = run.value
+                    , modelName = run.modelName
+                    , inputTokens = first.inputTokens + second.inputTokens
+                    , outputTokens = first.outputTokens + second.outputTokens
+                    , failure = run.failure
+                    }
+            pure
+              if null secondProblems || isNothing first.value
+                then (combined second, notes)
+                else (combined first, notes)
   problemsOf run = case run.value of
     Nothing -> ["没有提交结果" <> maybe "" ("：" <>) run.failure]
     Just value -> check value
   tagWith run problem = run.modelName <> "：" <> problem
 
--- | 运行一次智能体：提示一次；没有提交时再催一次。整体限时二十分钟。
+-- | 运行一次智能体：提示一次；没有提交时再催一次。整体有时限。
 runAgent :: Env -> Text -> (Text, LMo.Model) -> Text -> [LT.SomeTool] -> Text -> Text -> IORef (Maybe a) -> IO (Run a)
 runAgent env label (name, model) system tools prompt nudge slot = do
   let options :: L.AgentOptions Void
@@ -527,7 +543,8 @@ runAgent env label (name, model) system tools prompt nudge slot = do
     L.prompt agent (L.TextPrompt prompt [])
     submitted <- readIORef slot
     when (isNothing submitted) do
-      writeIORef turns (env.config.maxTurns - 3)
+      -- 催交只再给两轮：仍不提交就算不合格，换备用模型。
+      writeIORef turns (env.config.maxTurns - 2)
       say ("[" <> label <> "] 没有提交，催一次")
       L.prompt agent (L.TextPrompt nudge [])
   state <- L.agentState agent

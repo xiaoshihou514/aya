@@ -19,8 +19,8 @@
   "deskReadBudget": 6,
   "editorReadBudget": 6,
   "articleChars": 3500,
-  "maxTurns": 14,
-  "agentTimeoutMinutes": 12,
+  "maxTurns": 6,
+  "agentTimeoutMinutes": 10,
   "outerKeywords": [
     "China", "Chinese", "Beijing", "Xi Jinping", "Taiwan", "Taiwanese", "Taipei", "Hong Kong", "Macau", "Macao",
     "Japan", "Japanese", "Tokyo", "Takaichi", "Korea", "Korean", "Seoul", "Pyongyang", "Kim Jong Un",

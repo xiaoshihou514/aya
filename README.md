@@ -25,7 +25,11 @@ cabal run aya -- run                        # 采集并出报
 cabal run aya -- run --collection out/2026-12-11/collection.json   # 复用采集结果
 cabal run aya -- run --model gpt-5.6-luna --no-fallback             # 指定模型
 cabal run aya -- run --desk 日本 --desk 东南亚                       # 只跑部分分区（调试用）
+cabal run aya -- run --collection out/2026-12-11/collection.json \
+                     --desks out/2026-12-11/desks.json             # 复用分区稿件，只重跑主编
 ```
+
+一期日报大约需要 30 到 45 分钟：采集不到一分钟，七次分区编辑每次同时跑三个，最后一次主编。主模型超时会额外占用时间，熔断后剩下的步骤直接用备用模型。示例见 [docs/示例日报-2026-12-11.md](docs/示例日报-2026-12-11.md)。
 
 ## 配置
 
