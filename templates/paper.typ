@@ -1,8 +1,10 @@
 // 《東亞視界》的版式。数据来自同目录的 paper.json，由 aya 生成。
 // 稿件文字一律以字符串形式放进版面，不当作 Typst 标记解析。
 //
-// 可读性的取舍：内页三栏、正文 10 磅、行距放宽；一版排不下时逐级把正文缩到 8.8 磅，
-// 仍排不下就续到下一页，而不是继续缩小字号。
+// 可读性的取舍：内页三栏、行距放宽；每一版在 10.5 到 8.8 磅之间取排得进一页的最大正文字号，
+// 8.8 磅仍排不下就续到下一页。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
+// 候补用完仍有空余时，正文再放大到 12 磅以内。
+// 标题字号随正文按比例缩放。
 
 #let data = json("paper.json")
 
@@ -18,7 +20,8 @@
 #let tint = rgb("#f6f1e6")
 #let hairline = 0.35pt + rgb("#c4c4c4")
 #let gutter = 6mm
-#let body-sizes = (10pt, 9.7pt, 9.4pt, 9.1pt, 8.8pt)
+// 正文字号的候选，从大到小。每一版取排得进一页的最大字号，版面不留大片空白。
+#let body-sizes = range(0, 35).map(i => 10.5pt - i * 0.05pt)
 
 #let opt(record, key) = record.at(key, default: none)
 
@@ -89,9 +92,9 @@
   set align(if centered { center } else { left })
   let kicker = opt(s, "kicker")
   let sub = opt(s, "subheadline")
-  if kicker != none { par(text(weight: "medium", size: calc.max(size * 0.46, 9.5pt), fill: muted, kicker)) }
+  if kicker != none { par(text(weight: "medium", size: calc.max(size * 0.46, 0.95em), fill: muted, kicker)) }
   par(text(weight: 900, size: size, s.headline))
-  if sub != none { par(text(weight: "bold", size: calc.max(size * 0.5, 10.5pt), sub)) }
+  if sub != none { par(text(weight: "bold", size: calc.max(size * 0.5, 1.05em), sub)) }
 }
 
 // 来源：只有一家媒体时列出媒体名；几家媒体时列出各家的说法。媒体名链接到原文。
@@ -145,7 +148,7 @@
 }
 
 // 栏内的一篇消息。
-#let story(s, size: 16pt) = block(width: 100%, breakable: true, {
+#let story(s, size: 1.6em) = block(width: 100%, breakable: true, {
   head(s, size)
   v(0.5em)
   story-text(s)
@@ -246,9 +249,9 @@
 // 东亚时评：头版底部通栏，标题在上，正文平衡地分成三栏，末尾署名配头像。
 #let commentary-box = block(width: 100%, breakable: true, fill: tint, inset: (x: 12pt, y: 10pt), above: 1.4em, stroke: (top: 2pt + red), {
   set par(first-line-indent: 0pt)
-  label-text("东亚时评", size: 12pt)
+  label-text("东亚时评", size: 1.2em)
   v(4pt)
-  par(justify: false, text(weight: 900, size: 20pt, data.commentary_title))
+  par(justify: false, text(weight: 900, size: 2em, data.commentary_title))
   v(6pt)
   set text(font: kai, size: 1.05em)
   set par(leading: 0.85em, spacing: 0.85em, first-line-indent: (amount: 2em, all: true), justify: true)
@@ -274,21 +277,29 @@
   for entry in data.colophon { par(entry) }
 })
 
+// 按实测高度分栏：先量出每篇稿件在栏宽下的高度，再依次放进当前最短的一栏。
+#let measured-grid(bodies, n, seed: none) = layout(size => {
+  let width = size.width / n - gutter
+  let height(body) = measure(block(width: width, body)).height / 1pt + 30
+  let entries = bodies.map(b => (height(b), b))
+  column-grid(balance(entries, n, seed: if seed == none { none } else { (height(seed), seed) }))
+})
+
 // 一个版面的内容。头版左边是头条与要闻，右边是导读与评论；内页是本版头条加三栏。
-#let page-content(p) = {
+#let page-content(p, extra: ()) = {
   let stories = p.stories
   let rest = stories.slice(calc.min(1, stories.len()))
   if p.number == 1 {
     masthead
-    if stories.len() > 0 { lead-story(stories.first(), 34pt, 3) }
+    if stories.len() > 0 { lead-story(stories.first(), 3.4em, 3) }
     // 头版：要闻三栏，导读放在第三栏顶端；底部是通栏的东亚时评。
-    column-grid(balance(rest.map(s => (story-weight(s), story(s, size: 17pt))), 3, seed: (220, index-box)))
+    measured-grid(rest.map(s => story(s, size: 1.7em)), 3, seed: index-box)
     commentary-box
-    briefs-block(p.briefs, 3)
+    briefs-block(p.briefs + extra, 3)
   } else {
-    if stories.len() > 0 { lead-story(stories.first(), 26pt, 3) }
-    if rest.len() > 0 { column-grid(balance(rest.map(s => (story-weight(s), story(s))), 3)) }
-    briefs-block(p.briefs, 3)
+    if stories.len() > 0 { lead-story(stories.first(), 2.6em, 3) }
+    if rest.len() > 0 { measured-grid(rest.map(s => story(s)), 3) }
+    briefs-block(p.briefs + extra, 3)
     if p.number == data.pages.len() { colophon }
   }
 }
@@ -297,13 +308,26 @@
 #let render-page(p) = {
   [#metadata((board: p.board, number: p.number)) <board>]
   layout(region => {
-    let fits(size) = measure(block(width: region.width, {
+    let height(size, extra) = measure(block(width: region.width, {
       set text(size: size)
-      page-content(p)
-    })).height <= region.height
-    let chosen = body-sizes.find(fits)
-    set text(size: if chosen == none { body-sizes.last() } else { chosen })
-    page-content(p)
+      page-content(p, extra: extra)
+    })).height
+    let chosen = body-sizes.find(size => height(size, ()) <= region.height)
+    let size = if chosen == none { body-sizes.last() } else { chosen }
+    // 字号已到上限仍有空余时，补进尽量多的候补简讯。
+    let reserve = p.at("reserve", default: ())
+    let count = if chosen == body-sizes.first() {
+      let fitting = range(reserve.len(), 0, step: -1).find(k => height(size, reserve.slice(0, k)) <= region.height)
+      if fitting == none { 0 } else { fitting }
+    } else { 0 }
+    let extra = reserve.slice(0, count)
+    // 候补全部补进仍有空余时，再把正文放大到 12 磅以内，取排得下的最大字号。
+    let final = if chosen == body-sizes.first() and count == reserve.len() {
+      let larger = range(0, 30).map(i => 12pt - i * 0.05pt).find(s => height(s, extra) <= region.height)
+      if larger == none { size } else { larger }
+    } else { size }
+    set text(size: final)
+    page-content(p, extra: extra)
   })
 }
 

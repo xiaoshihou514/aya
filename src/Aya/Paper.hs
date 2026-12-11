@@ -19,6 +19,7 @@ import Aya.Types
 import Data.Aeson (ToJSON (..), genericToJSON)
 import Data.List (nubBy, sortOn)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -61,6 +62,8 @@ data PrintedPage = PrintedPage
   , stories :: [Printed]
   -- ^ 消息，第一条是本版头条（第一版则是全报头条）。
   , briefs :: [Printed]
+  , reserve :: [Printed]
+  -- ^ 候补简讯：建议放在本版、但主编没有用的稿件，按重要性排列。排版时在排得下的前提下补进简讯栏，填满版面。
   }
   deriving stock (Show, Generic)
 
@@ -93,8 +96,26 @@ resolvePages filed items layout =
   toPage page =
     let printed = mapMaybe (resolve filed items) page.stories
         (briefs, stories) = (filter ((== "简讯") . (.role)) printed, filter ((/= "简讯") . (.role)) printed)
-     in PrintedPage{number = 0, board = page.board, stories = sortOn (\p -> if p.role == "头条" then 0 else 1 :: Int) stories, briefs}
+     in PrintedPage{number = 0, board = page.board, stories = sortOn (\p -> if p.role == "头条" then 0 else 1 :: Int) stories, briefs, reserve = reserveFor page.board}
   nonEmpty page = not (null page.stories && null page.briefs)
+  used = Set.fromList (concatMap (.refs) (concatMap (.stories) layout.pages))
+  unused = sortOn (\f -> Down f.story.importance) [f | f <- Map.elems filed, not (Set.member f.storyId used)]
+  reserveFor board
+    | board == "要闻" = []
+    | otherwise = mapMaybe (resolve filed items . asBrief) [f | f <- unused, f.story.board == board]
+  asBrief f =
+    Placement
+      { refs = [f.storyId]
+      , role = "简讯"
+      , kicker = Nothing
+      , headline = Nothing
+      , subheadline = Nothing
+      , dateline = Nothing
+      , lead = Nothing
+      , body = Nothing
+      , background = Nothing
+      , extraSources = Nothing
+      }
   number n page = page{number = n}
 
 -- | 一篇编排：以第一篇引用的稿件为底，套上主编的改写，合并全部引用稿件的来源。
