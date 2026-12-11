@@ -46,8 +46,8 @@ library
     , aeson-pretty
     , async
     , base >=4.20 && <5
-    , baize-ai ^>=0.2.0
-    , baize-core ^>=0.2.0
+    , baize-ai ^>=0.2.1
+    , baize-core ^>=0.2.1
     , bytestring
     , case-insensitive
     , containers
@@ -58,10 +58,10 @@ library
     , http-client
     , http-client-tls
     , http-types
-    , luwu ^>=0.2.0
-    , luwu-ai ^>=0.2.0
-    , luwu-baize ^>=0.2.0
-    , luwu-schema ^>=0.2.0
+    , luwu ^>=0.2.1
+    , luwu-ai ^>=0.2.1
+    , luwu-baize ^>=0.2.1
+    , luwu-schema ^>=0.2.1
     , network-uri
     , optparse-applicative
     , process

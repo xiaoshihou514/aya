@@ -25,9 +25,7 @@ import Data.Text.IO qualified as TIO
 import Data.Time
 import Data.Void (Void)
 import Luwu qualified as L
-import Luwu.Ai.Content qualified as LC
-import Luwu.Ai.Message qualified as LM
-import Luwu.Ai.Model qualified as LMo
+import Luwu.Ai qualified as AI
 import Luwu.Agent.Tool qualified as LT
 import Options.Applicative
 import System.Directory (createDirectoryIfMissing)
@@ -209,7 +207,7 @@ publish config directory result deskReports editorReport = do
     Right pdf -> TIO.putStrLn ("报纸版式已写入 " <> T.pack pdf)
     Left problem -> TIO.putStrLn problem
 
-resolveModel :: Llm -> Text -> IO (Text, LMo.Model)
+resolveModel :: Llm -> Text -> IO (Text, AI.Model)
 resolveModel llm identifier =
   lookupModel llm identifier >>= \case
     Just model -> pure (identifier, model)
@@ -231,7 +229,7 @@ smoke config identifier = do
   llm <- newLlm base{primaryModel = chosen, fallbackModel = Nothing}
   (_, model) <- resolveModel llm chosen
   let clock = L.agentTool "clock" "查询某个城市的当前时间" L.anyParams \_ _ _ _ ->
-        pure (LT.toolResult [LC.mkText "东京时间 08:15"])
+        pure (LT.toolResult [AI.mkText "东京时间 08:15"])
       tool = either (error . show) id (L.compileTool clock)
       opts :: L.AgentOptions Void
       opts =
@@ -244,11 +242,11 @@ smoke config identifier = do
                 , L.initialTools = Just [tool]
                 }
           }
-  agent <- L.newAgent opts
+  agent <- L.newAgentWithRequestOptions llm.requestOptions opts
   L.prompt agent (L.TextPrompt "东京现在几点？请先调用 clock 工具。" [])
   state <- L.agentState agent
-  let replies = [LC.contentText "" m.assistantContent | LM.MAssistant m <- state.messages]
-      called = not (null [() | LM.MToolResult _ <- state.messages])
+  let replies = [AI.contentText "" m.assistantContent | AI.MAssistant m <- state.messages]
+      called = not (null [() | AI.MToolResult _ <- state.messages])
   TIO.putStrLn ("模型：" <> chosen)
   TIO.putStrLn ("调用了工具：" <> if called then "是" else "否")
   TIO.putStrLn ("回答：" <> T.strip (T.concat replies))

@@ -7,13 +7,13 @@ index-state: 2026-12-10T19:35:19Z
 source-repository-package
   type: git
   location: https://github.com/xiaoshihou514/baize.git
-  tag: v0.2.0
+  tag: v0.2.1
   subdir: baize-core baize-ai
 
 source-repository-package
   type: git
   location: https://github.com/xiaoshihou514/luwu.git
-  tag: v0.2.0
+  tag: v0.2.1
   subdir: . luwu-ai luwu-schema luwu-baize
 
 -- 两个 README 都要求：GHC 9.14 下放宽这两个 TLS 间接依赖对 base 的上界。

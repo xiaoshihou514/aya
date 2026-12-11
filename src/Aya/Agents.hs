@@ -46,11 +46,7 @@ import Data.Void (Void)
 import GHC.Generics (Generic)
 import Luwu qualified as L
 import Luwu.Agent.Tool qualified as LT
-import Luwu.Ai.Content qualified as LC
-import Luwu.Ai.Message qualified as LM
-import Luwu.Ai.Model qualified as LMo
-import Luwu.Ai.Time qualified as LTime (Milliseconds (..))
-import Luwu.Ai.Usage qualified as LU (Usage (..))
+import Luwu.Ai qualified as AI
 import Luwu.Schema.Builders qualified as S
 import System.Timeout (timeout)
 
@@ -92,8 +88,8 @@ data Env = Env
   , reader :: Reader
   , collection :: Collection
   , itemsById :: Map.Map Text Item
-  , primary :: (Text, LMo.Model)
-  , fallback :: Maybe (Text, LMo.Model)
+  , primary :: (Text, AI.Model)
+  , fallback :: Maybe (Text, AI.Model)
   , primaryFailures :: IORef Int
   -- ^ 本次运行里主模型不合格的次数。达到两次后，之后的运行直接用备用模型。
   , style :: Text
@@ -336,10 +332,11 @@ compiled :: LT.AgentTool p -> LT.SomeTool
 compiled tool = either (error . ("工具的参数模式有误：" <>) . show) id (LT.compileTool tool)
 
 textResult :: Text -> LT.ToolResult
-textResult text = LT.toolResult [LC.mkText text]
+textResult text = LT.toolResult [AI.mkText text]
 
+-- | 交稿成功：结果带上结束提示，同一批工具都结束时循环不再请求模型。
 stopResult :: Text -> LT.ToolResult
-stopResult text = (textResult text){LT.terminate = True}
+stopResult = LT.terminating . textResult
 
 problemsResult :: [Text] -> LT.ToolResult
 problemsResult problems = LT.errorToolResult ("提交没有通过检查，请改正后重新提交：\n" <> T.unlines (map ("- " <>) problems))
@@ -348,10 +345,10 @@ annotated :: Text -> S.Annotations
 annotated text = S.defaultAnnotations{S.description = Just text}
 
 stringField :: Text -> Value
-stringField text = S.str S.defaultStrOptions{S.strAnnotations = annotated text}
+stringField = S.strDesc
 
 choice :: [Text] -> Text -> Value
-choice options text = S.oneOf (map String options) (annotated text)
+choice options text = S.enumOf (map String options) (annotated text)
 
 objectOf :: [(Key, S.Property)] -> Value
 objectOf properties = S.obj properties S.defaultObjectOptions
@@ -652,7 +649,7 @@ normalizeLayout filedMap layout =
 {- | 先用主模型；产出不合格时换备用模型重跑。返回采用的那次结果和全部问题记录。
 同一次运行里主模型已经两次不合格时，直接用备用模型。备用模型也不合格时，取有产出的那次。
 -}
-withFallback :: Env -> Text -> ((Text, LMo.Model) -> IO (Run a)) -> (a -> [Text]) -> IO (Run a, [Text])
+withFallback :: Env -> Text -> ((Text, AI.Model) -> IO (Run a)) -> (a -> [Text]) -> IO (Run a, [Text])
 withFallback env label attempt check = do
   failures <- readIORef env.primaryFailures
   case env.fallback of
@@ -694,7 +691,7 @@ withFallback env label attempt check = do
   tagWith run problem = run.modelName <> "：" <> problem
 
 -- | 运行一次智能体：提示一次；没有提交时再催一次。整体有时限。
-runAgent :: Env -> Text -> (Text, LMo.Model) -> Text -> [LT.SomeTool] -> Text -> Text -> IORef (Maybe a) -> IO (Run a)
+runAgent :: Env -> Text -> (Text, AI.Model) -> Text -> [LT.SomeTool] -> Text -> Text -> IORef (Maybe a) -> IO (Run a)
 runAgent env label (name, model) system tools prompt nudge slot = do
   let options :: L.AgentOptions Void
       options =
@@ -707,24 +704,21 @@ runAgent env label (name, model) system tools prompt nudge slot = do
                 , L.initialThinkingLevel = Just env.access.thinking
                 }
           }
-  agent <- L.newAgent options
-  turns <- newIORef (0 :: Int)
-  L.setFinishTurn agent . Just $ \_ _ -> do
-    count <- atomicModifyIORef' turns \n -> (n + 1, n + 1)
-    pure (if count >= env.config.maxTurns then Just L.EndTurn else Nothing)
+  agent <- L.newAgentWithRequestOptions env.access.requestOptions options
+  L.setTurnLimit agent (Just env.config.maxTurns)
   _ <- L.subscribe agent (logEvent label)
   say ("[" <> label <> "] 开始，模型 " <> name)
   outcome <- try . timeout (env.config.agentTimeoutMinutes * 60 * 1_000_000) $ do
     L.prompt agent (L.TextPrompt prompt [])
     submitted <- readIORef slot
     when (isNothing submitted) do
-      -- 催交只再给两轮：仍不提交就算不合格，换备用模型。
-      writeIORef turns (env.config.maxTurns - 2)
+      -- 催交只再给两轮：仍不提交就算不合格，换备用模型。轮数上限按每次提示重新计数。
+      L.setTurnLimit agent (Just 2)
       say ("[" <> label <> "] 没有提交，催一次")
       L.prompt agent (L.TextPrompt nudge [])
   state <- L.agentState agent
   value <- readIORef slot
-  let usages = [message.usage | LM.MAssistant message <- state.messages]
+  let usages = [message.usage | AI.MAssistant message <- state.messages]
       failure = case outcome of
         Left (exception :: SomeException) -> Just (T.pack (displayException exception))
         Right Nothing -> Just "超时"
@@ -743,7 +737,7 @@ logEvent :: Text -> L.AgentListener Void
 logEvent label event _ = case event of
   L.ToolExecutionStart _ tool arguments -> say ("[" <> label <> "] 调用 " <> tool <> " " <> T.take 80 (cleanText (tshow arguments)))
   L.ToolExecutionEnd _ tool result isError _
-    | isError -> say ("[" <> label <> "] " <> tool <> " 出错：" <> T.take 300 (LC.contentText " " result.content))
+    | isError -> say ("[" <> label <> "] " <> tool <> " 出错：" <> T.take 300 (AI.contentText " " result.content))
   L.TurnEnd message _ ->
     say . T.concat $
       [ "[" <> label <> "] 一轮结束：耗时 "
