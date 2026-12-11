@@ -2,7 +2,8 @@
 
 找图的顺序：@og:image@、@twitter:image@，再退到正文里的第一张大图（新华网、人民网等没有
 @og:image@）。同一张图被几篇稿件引用时多半是网站标志，不用。下载后用 ImageMagick 统一转成
-JPEG，长边不超过 1400 像素；宽度不足 400 像素或长宽比过于极端的丢掉。
+JPEG，长边不超过 1400 像素；宽度不足 400 像素、长宽比过于极端，或灰度熵低于 0.4（大面积纯色，
+多半是标志或占位图，地址是散列值时按文件名识别不出来）的丢掉。
 
 每个原文地址的结果缓存在 @images/@ 里（文件名是地址的散列），重新排版时不再下载。
 -}
@@ -68,7 +69,11 @@ illustrate http directory paper = do
         final = stem <> ".jpg"
     cached <- doesFileExist (directory </> final)
     if cached
-      then dimensions (directory </> final) >>= pure . fmap (accept credit final)
+      then do
+        size <- inspect (directory </> final)
+        pure case size of
+          Just (w, h, entropy) | usable w h entropy -> Just (accept credit final (w, h))
+          _ -> Nothing
       else do
         downloaded <- fetchBytes http imageUrl (Just pageUrl) 12_000_000
         case downloaded of
@@ -82,13 +87,13 @@ illustrate http directory paper = do
                 removeFile raw
                 case code of
                   ExitSuccess -> do
-                    size <- dimensions (directory </> final)
+                    size <- inspect (directory </> final)
                     case size of
-                      Just (w, h) | usable w h -> pure (Just (accept credit final (w, h)))
+                      Just (w, h, entropy) | usable w h entropy -> pure (Just (accept credit final (w, h)))
                       _ -> removeFile (directory </> final) >> pure Nothing
                   ExitFailure _ -> pure Nothing
   accept credit file (w, h) = PrintedImage{file = T.pack file, credit, width = w, height = h}
-  usable w h = w >= 400 && h >= 200 && ratio >= 0.6 && ratio <= 2.6
+  usable w h entropy = w >= 400 && h >= 200 && ratio >= 0.6 && ratio <= 2.6 && entropy >= (0.4 :: Double)
    where
     ratio = fromIntegral w / fromIntegral h :: Double
 
@@ -140,12 +145,12 @@ bodyImages tags =
     , any (`isInfixOf` lowered) [".jpg", ".jpeg", ".png", ".webp"]
     ]
 
--- | 用 ImageMagick 读出宽高。
-dimensions :: FilePath -> IO (Maybe (Int, Int))
-dimensions path = do
-  (code, out, _) <- readProcessWithExitCode "magick" ["identify", "-format", "%w %h", path] ""
+-- | 用 ImageMagick 读出宽高与灰度熵（0 到 1；照片一般在 0.6 以上，标志图很低）。
+inspect :: FilePath -> IO (Maybe (Int, Int, Double))
+inspect path = do
+  (code, out, _) <- readProcessWithExitCode "magick" [path, "-colorspace", "Gray", "-format", "%w %h %[entropy]", "info:"] ""
   pure case (code, words out) of
-    (ExitSuccess, [w, h]) -> (,) <$> readMaybe w <*> readMaybe h
+    (ExitSuccess, [w, h, e]) -> (,,) <$> readMaybe w <*> readMaybe h <*> readMaybe e
     _ -> Nothing
 
 -- | FNV-1a 散列，作缓存文件名。
