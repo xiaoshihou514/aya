@@ -36,9 +36,10 @@ library
     Aya.Json
     Aya.Llm
     Aya.Log
-    Aya.Report
+    Aya.Paper
     Aya.Time
     Aya.Types
+    Aya.Typst
   build-depends:
     , aeson
     , aeson-pretty

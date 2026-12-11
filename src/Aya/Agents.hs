@@ -1,10 +1,12 @@
 {- | 编辑部：分区编辑与主编，都是陆吾的 'L.Agent'。
 
-* 分区编辑读一个地区的标题，必要时细读正文，用 @submit_stories@ 提交合并好的稿件；
-* 主编读各分区的稿件，可检索全部条目、细读正文，用 @publish_edition@ 提交整期日报。
+* 分区编辑按地区采写：读本地区的标题，必要时细读正文，按消息体裁写成稿件，用 @submit_stories@ 交稿；
+* 主编按版面编排：读各分区的稿件，选定头条，把稿件安排到要闻、时政外交、经济科技、安全社会、
+  国际视野各版，合并跨分区的同一事件，写一篇署名评论，用 @publish_edition@ 交版。
 
-提交工具校验条目编号，错误以出错的工具结果返回，模型可以改正后重交。提交成功的结果带
-@terminate@，循环就此停下。主模型的产出不合格（没有提交、条数太少、不是中文）时换备用模型重跑。
+写作规范（@prompts/写作规范.md@）在运行时读入，放进两类编辑的系统提示词。提交工具校验结构与编号，
+不合格时以出错的工具结果返回，模型改正后重交；提交成功的结果带 @terminate@，循环就此停下。
+主模型的产出不合格（没有提交、篇数太少、不是中文）时换备用模型重跑。
 -}
 module Aya.Agents (
   Desk (..),
@@ -14,7 +16,6 @@ module Aya.Agents (
   EditorReport (..),
   runDesks,
   runEditor,
-  fallbackEdition,
 ) where
 
 import Aya.Article (Reader, readArticle)
@@ -30,7 +31,7 @@ import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem
 import Control.Exception (SomeException, bracket_, displayException, try)
 import Control.Monad (when)
-import Data.Aeson (FromJSON (..), Key, ToJSON (..), Value, genericParseJSON, genericToJSON, withObject, (.:))
+import Data.Aeson (FromJSON (..), Key, ToJSON (..), Value (..), genericParseJSON, genericToJSON, withObject, (.:))
 import Data.Char (isSpace, ord)
 import Data.IORef
 import Data.List (sortOn)
@@ -40,7 +41,7 @@ import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (Day, formatTime, defaultTimeLocale)
+import Data.Time (Day, defaultTimeLocale, formatTime)
 import Data.Void (Void)
 import GHC.Generics (Generic)
 import Luwu qualified as L
@@ -49,7 +50,7 @@ import Luwu.Ai.Content qualified as LC
 import Luwu.Ai.Message qualified as LM
 import Luwu.Ai.Model qualified as LMo
 import Luwu.Ai.Time qualified as LTime (Milliseconds (..))
-import Luwu.Ai.Usage qualified as LU
+import Luwu.Ai.Usage qualified as LU (Usage (..))
 import Luwu.Schema.Builders qualified as S
 import System.Timeout (timeout)
 
@@ -57,9 +58,10 @@ import System.Timeout (timeout)
 -- 分区
 --------------------------------------------------------------------------------
 
--- | 一个分区：负责哪些地区的源，关注什么。
+-- | 一个分区：负责哪些地区的源，关注什么。@code@ 用作稿件编号的前缀。
 data Desk = Desk
   { deskName :: Text
+  , code :: Text
   , regions :: [Text]
   , ring :: Ring
   , focus :: Text
@@ -67,12 +69,12 @@ data Desk = Desk
 
 desks :: [Desk]
 desks =
-  [ Desk "中国大陆" ["中国大陆"] Core "中国大陆的政治、外交、经济、军事、科技与社会"
-  , Desk "港澳台" ["港澳", "台湾"] Core "香港、澳门、台湾，以及两岸关系"
-  , Desk "日本" ["日本"] Core "日本的政治、外交、经济、社会，以及日本与周边国家的关系"
-  , Desk "朝鲜半岛" ["朝鲜半岛"] Core "韩国、朝鲜及半岛局势"
-  , Desk "东南亚" ["东南亚"] Core "东南亚各国（越南、泰国、菲律宾、印尼、马来西亚、新加坡、缅甸、柬埔寨、老挝、文莱、东帝汶）以及东盟"
-  , Desk "外部视角" [] Outer "东亚以外的媒体如何报道东亚"
+  [ Desk "中国大陆" "CN" ["中国大陆"] Core "中国大陆的政治、外交、经济、军事、科技与社会"
+  , Desk "港澳台" "HT" ["港澳", "台湾"] Core "香港、澳门、台湾，以及两岸关系"
+  , Desk "日本" "JP" ["日本"] Core "日本的政治、外交、经济、社会，以及日本与周边国家的关系"
+  , Desk "朝鲜半岛" "KR" ["朝鲜半岛"] Core "韩国、朝鲜及半岛局势"
+  , Desk "东南亚" "SEA" ["东南亚"] Core "东南亚各国（越南、泰国、菲律宾、印尼、马来西亚、新加坡、缅甸、柬埔寨、老挝、文莱、东帝汶）以及东盟"
+  , Desk "外部视角" "EXT" [] Outer "东亚以外的媒体如何报道东亚"
   ]
 
 deskItems :: Desk -> [Item] -> [Item]
@@ -94,6 +96,8 @@ data Env = Env
   , fallback :: Maybe (Text, LMo.Model)
   , primaryFailures :: IORef Int
   -- ^ 本次运行里主模型不合格的次数。达到两次后，之后的运行直接用备用模型。
+  , style :: Text
+  -- ^ 写作规范全文。
   }
 
 -- | 一次智能体运行的结果。
@@ -110,7 +114,7 @@ data DeskReport = DeskReport
   , part :: Text
   , headlineCount :: Int
   , model :: Text
-  , stories :: [Story]
+  , stories :: [Filed]
   , problems :: [Text]
   , inputTokens :: Int
   , outputTokens :: Int
@@ -124,7 +128,7 @@ instance FromJSON DeskReport where
   parseJSON = genericParseJSON fieldOptions
 
 data EditorReport = EditorReport
-  { edition :: Maybe Edition
+  { layout :: Maybe Layout
   , model :: Text
   , problems :: [Text]
   , inputTokens :: Int
@@ -145,30 +149,30 @@ runDesks env selected = do
   semaphore <- newQSem env.config.deskConcurrency
   let chosen = [desk | desk <- desks, null selected || desk.deskName `elem` selected]
       jobs =
-        [ (desk, label, chunk)
+        [ (desk, index, length chunks, chunk)
         | desk <- chosen
-        , let items = deskItems desk env.collection.items
-              chunks = chunksOf env.config.maxHeadlinesPerRun items
+        , let chunks = chunksOf env.config.maxHeadlinesPerRun (deskItems desk env.collection.items)
         , (index, chunk) <- zip [1 :: Int ..] chunks
-        , let label = if length chunks == 1 then "" else T.pack (show index <> "/" <> show (length chunks))
         ]
-  forConcurrently jobs \(desk, label, chunk) ->
-    bracket_ (waitQSem semaphore) (signalQSem semaphore) (runDesk env desk label chunk)
+  forConcurrently jobs \(desk, index, total, chunk) ->
+    bracket_ (waitQSem semaphore) (signalQSem semaphore) (runDesk env desk index total chunk)
 
-runDesk :: Env -> Desk -> Text -> [Item] -> IO DeskReport
-runDesk env desk part items = do
-  let label = desk.deskName <> (if T.null part then "" else "（" <> part <> "）")
+runDesk :: Env -> Desk -> Int -> Int -> [Item] -> IO DeskReport
+runDesk env desk index total items = do
+  let part = if total == 1 then "" else tshow index <> "/" <> tshow total
+      prefix = desk.code <> (if total == 1 then "" else tshow index)
+      label = desk.deskName <> (if T.null part then "" else "（" <> part <> "）")
       known = Set.fromList (map (.itemId) items)
       check stories =
-        [ "只提交了 " <> tshow (length stories) <> " 条稿件"
+        [ "只交了 " <> tshow (length stories) <> " 篇稿件"
         | length items >= 30
-        , length stories < 4
+        , length stories < 5
         ]
-          <> chineseProblems [s.title <> s.summary | s <- stories]
+          <> chineseProblems [s.headline <> s.lead | s <- stories]
       attempt model = do
         slot <- newIORef Nothing
         budget <- newIORef env.config.deskReadBudget
-        let tools = [compiled (readTool env budget), compiled (submitStoriesTool known slot)]
+        let tools = [compiled (readTool env budget), compiled (submitStoriesTool desk known slot)]
         runAgent env label model (deskSystemPrompt env desk) tools (deskPrompt env desk items) submitNudge slot
   (run, problems) <- withFallback env label attempt check
   pure
@@ -177,39 +181,45 @@ runDesk env desk part items = do
       , part
       , headlineCount = length items
       , model = run.modelName
-      , stories = fromMaybe [] run.value
+      , stories = zipWith (\n s -> Filed{storyId = prefix <> "-" <> tshow n, desk = desk.deskName, story = s}) [1 :: Int ..] (fromMaybe [] run.value)
       , problems
       , inputTokens = run.inputTokens
       , outputTokens = run.outputTokens
       }
  where
-  submitNudge = "你还没有调用 submit_stories。请现在根据已有信息调用 submit_stories 提交稿件。"
+  submitNudge = "你还没有调用 submit_stories。请现在根据已有信息写好稿件，调用 submit_stories 交稿。"
+
+deskBoards :: Desk -> [Text]
+deskBoards desk = case desk.ring of
+  Outer -> ["国际视野"]
+  Core -> [name | (name, _) <- drop 1 boards, name /= "国际视野"]
 
 deskSystemPrompt :: Env -> Desk -> Text
 deskSystemPrompt env desk =
   T.unlines $
     [ "你是《文々。新聞》东亚版的" <> desk.deskName <> "编辑，主编是射命丸文。"
-    , "任务：从给出的今日新闻标题中，整理出与" <> desk.focus <> "有关的重要新闻稿件。"
+    , "任务：从给出的今日新闻标题中，选出与" <> desk.focus <> "有关、有新闻价值的事件，按消息体裁写成稿件。"
     , ""
-    , "规则："
-    , "1. 同一事件被多家媒体报道时合并成一条稿件，sources 里列出每家媒体的条目编号，note 用一句中文写这家媒体的角度、口径或独有信息；各方说法不一时要点明分歧。"
-    , "2. 只依据给出的标题、摘要和用 read_article 读到的正文写作，不得编造事实、数字或引语；拿不准的细节宁可不写。"
-    , "3. title 和 summary 一律用简体中文。summary 写 2 到 4 句，交代谁做了什么、背景和影响。"
-    , "4. importance 取 1 到 5：5 是影响整个地区或国际格局的大事，1 是地方小事。体育、娱乐、天气、一般社会案件除非影响重大，否则不收。"
-    , "5. 标题含义不明、或事件重要但细节不足时，可用 read_article 细读正文，最多 " <> tshow env.config.deskReadBudget <> " 次。"
-    , "6. 最后调用一次 submit_stories，提交 6 到 20 条稿件，按重要性从高到低排列。"
-    , namingRule
+    , "做法："
+    , "1. 判断新闻价值：重要性（影响范围与程度）、时效性、显著性（涉及的国家、机构、人物）。体育、娱乐、天气、一般社会案件，除非影响重大，否则不选。"
+    , "2. 一个事件写一篇稿件。几家媒体报道同一事件时写成综合消息，sources 里列出每家媒体的条目编号，note 用一句话写这家媒体的角度、口径或独有信息。"
+    , "3. 重要的事件写成消息（kind 为“消息”），主体 1 到 3 段；次要但值得一提的写成简讯（kind 为“简讯”），只写导语，不写主体和背景。"
+    , "4. importance 取 1 到 5：5 是影响整个地区或国际格局的大事，1 是地方小事。"
+    , "5. board 填建议的版面：" <> T.intercalate "、" (deskBoards desk) <> "。region 填涉及的国家或地区，例如“日本”“韩国”“朝鲜”“中国香港”“台湾”。"
+    , "6. 标题含义不明、或事件重要但细节不足时，用 read_article 细读正文，最多 " <> tshow env.config.deskReadBudget <> " 次，可以一次同时读几篇。读够了就交稿。"
+    , "7. 最后调用一次 submit_stories，交 6 到 15 篇稿件，按重要性从高到低排列。"
     ]
       <> outerRules
+      <> ["", env.style]
  where
   outerRules = case desk.ring of
     Core -> []
     Outer ->
       [ ""
-      , "外部视角的特别规则：这些标题来自东亚以外的媒体，已按关键词预筛，其中很多只是顺带提到东亚。只挑两类："
+      , "外部视角的特别规则：这些标题来自东亚以外的媒体，已按关键词预筛，其中很多只是顺带提到东亚。只选两类："
       , "（甲）东亚国家、企业或人物对外输出（外交、投资、贸易、军事、科技、文化）在其他地区引起的报道；"
       , "（乙）源头不在东亚、但会影响东亚的事件，例如美国或欧洲的对华政策、关税与制裁、地区冲突对东亚的牵连。"
-      , "note 写清这家外国媒体的立场或角度。"
+      , "这类稿件的电头写外国媒体所在地或事件发生地；note 写清这家外国媒体的立场或角度。"
       ]
 
 deskPrompt :: Env -> Desk -> [Item] -> Text
@@ -234,89 +244,84 @@ headlineLine item =
 -- 主编
 --------------------------------------------------------------------------------
 
--- | 主编把各分区的稿件编成一期。
+-- | 主编按版面编排全部分区稿件，并写评论。
 runEditor :: Env -> [DeskReport] -> IO EditorReport
 runEditor env reports = do
-  let known = Map.keysSet env.itemsById
-      supplied = sum [length r.stories | r <- reports]
-      check edition =
-        [ "头条只有 " <> tshow (length edition.headlines) <> " 条" | length edition.headlines < 3 ]
-          <> [ "各栏目合计只有 " <> tshow total <> " 条，分区稿件有 " <> tshow supplied <> " 条" | let total = sum (map (length . (.stories)) edition.sections), total < min 20 (supplied `div` 2) ]
-          <> [ "缺少编者按" | T.null (T.strip edition.editorial) ]
-          <> chineseProblems (edition.editorial : [s.title <> s.summary | s <- allStories edition])
+  let filed = concatMap (.stories) reports
+      filedMap = Map.fromList [(f.storyId, f) | f <- filed]
+      important = length [() | f <- filed, f.story.importance >= 3]
+      check layout =
+        [ "只编排了 " <> tshow placed <> " 篇，重要性 3 以上的稿件有 " <> tshow important <> " 篇"
+        | let placed = sum [length p.stories | p <- layout.pages]
+        , placed < min 40 ((important * 3 + 4) `div` 5)
+        ]
+          <> [ "评论太短（" <> tshow len <> " 字）" | let len = T.length (T.concat layout.commentary), len < 250 ]
+          <> chineseProblems (layout.commentaryTitle : layout.commentary)
       attempt model = do
         slot <- newIORef Nothing
         budget <- newIORef env.config.editorReadBudget
         let tools =
-              [ compiled (readTool env budget)
+              [ compiled (viewStoryTool filedMap)
               , compiled (searchTool env)
-              , compiled (publishTool known slot)
+              , compiled (readTool env budget)
+              , compiled (publishTool (Map.keysSet env.itemsById) filedMap slot)
               ]
         runAgent env "主编" model (editorSystemPrompt env) tools (editorPrompt env reports) publishNudge slot
   (run, problems) <- withFallback env "主编" attempt check
   pure
     EditorReport
-      { edition = run.value
+      { layout = run.value
       , model = run.modelName
       , problems
       , inputTokens = run.inputTokens
       , outputTokens = run.outputTokens
       }
  where
-  publishNudge = "你还没有调用 publish_edition。请现在调用 publish_edition 提交整期日报。"
-
-allStories :: Edition -> [Story]
-allStories edition = edition.headlines <> concatMap (.stories) edition.sections <> edition.outsideView
+  publishNudge = "你还没有调用 publish_edition。请现在调用 publish_edition 交版。"
 
 editorSystemPrompt :: Env -> Text
 editorSystemPrompt env =
-  T.unlines
-    [ "你是射命丸文，幻想乡的鸦天狗记者，《文々。新聞》的主编。今天要编的是东亚版日报，读者是关心东亚和东南亚局势的中文读者。"
+  T.unlines $
+    [ "你是射命丸文，幻想乡的鸦天狗记者，《文々。新聞》的主编。今天要编东亚版日报，读者是关心东亚和东南亚局势的中文读者。"
+    , "各分区编辑已经按地区交来稿件，稿件编号形如 JP-3。你的工作是按版面编排，而不是按地区编排。"
     , ""
-    , "各分区编辑已经交来稿件，每条稿件附有条目编号。请编排一期日报，规则如下："
-    , "1. headlines 选 3 到 6 条全区最重要的新闻，可以来自任何分区；被选作头条的稿件不要在分区栏目里重复出现。"
-    , "2. sections 依次为：中国大陆、港澳台、日本、朝鲜半岛、东南亚。每栏 5 到 10 条，按重要性排列；分区编辑给出的重要性在 3 以上的稿件，除非与别的稿件重复，都应收入。desk 字段写栏目名。"
-    , "3. outside_view 放 3 到 8 条外部视角的稿件：东亚对外输出的新闻，或源头不在东亚但影响东亚的事件。"
-    , "4. 不同分区写的同一事件要合并成一条，保留各方的 sources 与 note，并在 summary 里点明各方说法的差异。"
-    , "5. 可以改写标题和摘要，使其更准确简洁，但不得编造事实、数字或引语。sources 里的 item_id 必须来自分区稿件或 search_items 的结果。"
-    , "6. 可以用 search_items 查找其他媒体（包括未进入分区的外国媒体）对同一事件的报道并补进 sources；必要时用 read_article 核实，最多 " <> tshow env.config.editorReadBudget <> " 次。"
-    , "7. editorial 用射命丸文的口吻写 2 到 4 句编者按：语气轻快、自信，带一点天狗记者的自负，但内容必须准确，点出今天最值得关注的一两件事。"
-    , "8. 全部文字用简体中文。最后调用一次 publish_edition 提交。"
-    , namingRule
+    , "本报的版面："
     ]
-
--- | 译名规范。
-namingRule :: Text
-namingRule =
-  "译名按中国大陆通行的写法：朝鲜（不写北朝鲜）、韩国、首尔、平壤，日本首相、韩国总统等职务照常写；日本、韩国的人名用汉字写法，查不到汉字时保留原文。"
+      <> ["- " <> name <> "：" <> duty | (name, duty) <- boards]
+      <> [ ""
+         , "编排规则："
+         , "1. 要闻版：第一篇是全报头条（role 为“头条”），选今天全区影响最大的事件；再放 3 到 5 篇重要新闻。全报只有一篇头条。"
+         , "2. 其余各版按分工编排，不按地区；同一版里来自不同地区的稿件按重要性排列，第一篇是本版头条。每版 4 到 12 篇，其中次要的用 role“简讯”。"
+         , "3. 国际视野版放外部视角的稿件。上了要闻版的稿件不再在其他版重复。"
+         , "4. 不同分区写的同一事件要合并：refs 列出全部稿件编号，并写出合并后的主题、导语、主体，综合各方的说法。"
+         , "5. 重要性在 4 以上的稿件必须全部用上（可以合并）；重要性 3 以上的至少用七成；其余视版面安排为简讯或舍弃。"
+         , "6. 标题、电头、导语、主体不合规范时可以改写，给出改写后的字段；不改的字段省略。要看稿件全文用 view_story。"
+         , "7. 需要补充其他媒体（包括没有进入分区的外国媒体）的报道时，用 search_items 查找，放进 extra_sources；必要时用 read_article 核实，最多 " <> tshow env.config.editorReadBudget <> " 次。"
+         , "8. 评论：栏目名“文文评论”，由你署名，400 到 600 字，分 3 到 5 段。体裁是新闻评论：就今天一两件最重要的事立论，论点明确，论据来自本期稿件，摆事实、讲道理。语气可以带一点天狗记者的自信和俏皮，但不失分寸，不编造事实。commentary_title 是评论的标题。"
+         , "9. 最后调用一次 publish_edition 交版。"
+         , ""
+         , env.style
+         ]
 
 editorPrompt :: Env -> [DeskReport] -> Text
 editorPrompt env reports =
   T.unlines $
-    ("今天是 " <> editionDate env.collection.editionDay <> "（东八区）。以下是各分区交来的稿件，格式为：[重要性] 标题｜摘要｜来源：条目编号（媒体角度）")
-      : concatMap section grouped
+    [ "今天是 " <> editionDate env.collection.editionDay <> "（东八区）。"
+    , "各分区共交来 " <> tshow (length filed) <> " 篇稿件，其中重要性 4 以上 " <> tshow (count 4) <> " 篇，3 以上 " <> tshow (count 3) <> " 篇。"
+    , "按建议版面统计：" <> T.intercalate "，" [name <> " " <> tshow n <> " 篇" | (name, n) <- Map.toList byBoard] <> "。"
+    , "稿件格式为：[稿件编号] 重要性｜建议版面｜体裁｜地区｜主题｜导语｜来源"
+    ]
+      <> concatMap section grouped
  where
+  filed = concatMap (.stories) reports
+  count least = length [() | f <- filed, f.story.importance >= least]
+  byBoard = Map.fromListWith (+) [(f.story.board, 1 :: Int) | f <- filed]
   grouped = Map.toList (Map.fromListWith (flip (<>)) [(r.desk, r.stories) | r <- reports])
-  section (name, stories) = "" : ("## " <> name) : map storyLine (sortOn (Down . (.importance)) stories)
-  storyLine story =
-    "- [" <> tshow story.importance <> "] " <> story.title <> "｜" <> story.summary <> "｜来源："
-      <> T.intercalate "；" [ref.itemId <> sourceLabel ref.itemId <> "（" <> ref.note <> "）" | ref <- story.sources]
-  sourceLabel identifier = maybe "" (\item -> " " <> item.sourceName) (Map.lookup identifier env.itemsById)
-
--- | 主编失败时，直接用各分区的稿件拼一期。
-fallbackEdition :: [DeskReport] -> Edition
-fallbackEdition reports =
-  Edition
-    { editorial = "（主编今天没能按时交稿，以下由各分区编辑的稿件直接拼版。）"
-    , headlines = take 4 (sortOn (Down . (.importance)) coreStories)
-    , sections =
-        [ Section{desk = name, stories = sortOn (Down . (.importance)) (concat [r.stories | r <- reports, r.desk == name])}
-        | Desk{deskName = name, ring = Core} <- desks
-        ]
-    , outsideView = concat [r.stories | r <- reports, r.desk == "外部视角"]
-    }
- where
-  coreStories = concat [r.stories | r <- reports, r.desk /= "外部视角"]
+  section (name, deskFiled) = "" : ("## " <> name) : map line (sortOn (\f -> Down f.story.importance) deskFiled)
+  line f =
+    let s = f.story
+     in "[" <> f.storyId <> "] " <> tshow s.importance <> "｜" <> s.board <> "｜" <> s.kind <> "｜" <> s.region <> "｜" <> s.headline <> "｜" <> T.take 120 s.lead <> "｜"
+          <> T.intercalate "、" [maybe ref.itemId (.sourceName) (Map.lookup ref.itemId env.itemsById) | ref <- s.sources]
 
 --------------------------------------------------------------------------------
 -- 工具
@@ -331,11 +336,17 @@ textResult text = LT.toolResult [LC.mkText text]
 stopResult :: Text -> LT.ToolResult
 stopResult text = (textResult text){LT.terminate = True}
 
+problemsResult :: [Text] -> LT.ToolResult
+problemsResult problems = LT.errorToolResult ("提交没有通过检查，请改正后重新提交：\n" <> T.unlines (map ("- " <>) problems))
+
 annotated :: Text -> S.Annotations
 annotated text = S.defaultAnnotations{S.description = Just text}
 
 stringField :: Text -> Value
 stringField text = S.str S.defaultStrOptions{S.strAnnotations = annotated text}
+
+choice :: [Text] -> Text -> Value
+choice options text = S.oneOf (map String options) (annotated text)
 
 objectOf :: [(Key, S.Property)] -> Value
 objectOf properties = S.obj properties S.defaultObjectOptions
@@ -348,14 +359,22 @@ sourceRefSchema :: Value
 sourceRefSchema =
   objectOf
     [ ("item_id", S.Required (stringField "条目编号，例如 nhk-3"))
-    , ("note", S.Required (stringField "这家媒体的报道角度、口径或独有信息，一句中文"))
+    , ("note", S.Required (stringField "这家媒体的报道角度、口径或独有信息，一句话"))
     ]
 
-storySchema :: Value
-storySchema =
+storySchema :: [Text] -> Value
+storySchema allowedBoards =
   objectOf
-    [ ("title", S.Required (stringField "简体中文标题"))
-    , ("summary", S.Required (stringField "简体中文摘要，2 到 4 句"))
+    [ ("kicker", S.Optional (stringField "引题，可省略"))
+    , ("headline", S.Required (stringField "主题，实题，一般不超过 18 个字"))
+    , ("subheadline", S.Optional (stringField "副题，可省略"))
+    , ("dateline", S.Required (stringField "电头里的地点和日期，例如“东京12月10日”"))
+    , ("lead", S.Required (stringField "导语，一到两句话"))
+    , ("body", S.Optional (arrayOf (stringField "一段") 0 "主体各段；消息写 1 到 3 段，简讯省略"))
+    , ("background", S.Optional (stringField "背景，一段，可省略"))
+    , ("kind", S.Required (choice ["消息", "简讯"] "体裁"))
+    , ("board", S.Required (choice allowedBoards "建议的版面"))
+    , ("region", S.Required (stringField "涉及的国家或地区"))
     , ( "importance"
       , S.Required
           ( S.int
@@ -415,68 +434,142 @@ searchTool env =
             [] -> "没有找到包含「" <> query <> "」的条目。"
             _ -> T.unlines (map headlineLine hits)
 
+newtype StoryParams = StoryParams Text
+
+instance FromJSON StoryParams where
+  parseJSON = withObject "StoryParams" \o -> StoryParams <$> o .: "story_id"
+
+-- | 主编查看一篇分区稿件的全文。
+viewStoryTool :: Map.Map Text Filed -> LT.AgentTool StoryParams
+viewStoryTool filedMap =
+  L.agentTool
+    "view_story"
+    "查看一篇分区稿件的全文：标题、电头、导语、主体、背景与各方来源。"
+    (L.jsonParams (objectOf [("story_id", S.Required (stringField "稿件编号，例如 JP-3"))]))
+    \_ (StoryParams identifier) _ _ ->
+      pure case Map.lookup identifier filedMap of
+        Nothing -> LT.errorToolResult ("没有这个稿件编号：" <> identifier)
+        Just f ->
+          let s = f.story
+           in textResult . T.unlines $
+                [ "稿件 " <> f.storyId <> "（" <> f.desk <> "，" <> s.kind <> "，重要性 " <> tshow s.importance <> "，建议版面 " <> s.board <> "）"
+                , "引题：" <> fromMaybe "（无）" s.kicker
+                , "主题：" <> s.headline
+                , "副题：" <> fromMaybe "（无）" s.subheadline
+                , "电头：" <> s.dateline
+                , "导语：" <> s.lead
+                ]
+                  <> ["主体：" <> p | p <- s.body]
+                  <> ["背景：" <> b | Just b <- [s.background]]
+                  <> ["来源：" <> ref.itemId <> "（" <> ref.note <> "）" | ref <- s.sources]
+
 newtype StoriesParams = StoriesParams [Story]
 
 instance FromJSON StoriesParams where
   parseJSON = withObject "StoriesParams" \o -> StoriesParams <$> o .: "stories"
 
--- | 分区编辑提交稿件。
-submitStoriesTool :: Set.Set Text -> IORef (Maybe [Story]) -> LT.AgentTool StoriesParams
-submitStoriesTool known slot =
+-- | 分区编辑交稿。
+submitStoriesTool :: Desk -> Set.Set Text -> IORef (Maybe [Story]) -> LT.AgentTool StoriesParams
+submitStoriesTool desk known slot =
   L.agentTool
     "submit_stories"
-    "提交本分区整理好的稿件。只调用一次；条目编号有误时会返回错误，改正后重新提交。"
-    (L.jsonParams (objectOf [("stories", S.Required (arrayOf storySchema 1 "稿件，按重要性从高到低"))]))
+    "提交本分区写好的稿件。只调用一次；没有通过检查时会返回问题清单，改正后重新提交。"
+    (L.jsonParams (objectOf [("stories", S.Required (arrayOf (storySchema (deskBoards desk)) 1 "稿件，按重要性从高到低"))]))
     \_ (StoriesParams stories) _ _ ->
-      case unknownIds known stories of
+      case concatMap (storyProblems known) (zip [1 :: Int ..] stories) of
         [] -> do
           writeIORef slot (Just stories)
-          pure (stopResult ("已收到 " <> tshow (length stories) <> " 条稿件。"))
-        bad -> pure (LT.errorToolResult ("以下条目编号不存在，请改正后重新提交：" <> T.intercalate "、" bad))
+          pure (stopResult ("已收到 " <> tshow (length stories) <> " 篇稿件。"))
+        problems -> pure (problemsResult problems)
 
--- | 主编提交整期日报。
-publishTool :: Set.Set Text -> IORef (Maybe Edition) -> LT.AgentTool Edition
-publishTool known slot =
+-- | 一篇稿件的问题：编号不存在、消息没有主体、标题太长。
+storyProblems :: Set.Set Text -> (Int, Story) -> [Text]
+storyProblems known (index, s) =
+  [ at <> "条目编号不存在：" <> ref.itemId | ref <- s.sources, not (Set.member ref.itemId known) ]
+    <> [ at <> "体裁是消息，但没有主体" | s.kind == "消息", null (filter (not . T.null . T.strip) s.body) ]
+    <> [ at <> "主题有 " <> tshow (T.length s.headline) <> " 个字，太长" | T.length s.headline > 30 ]
+    <> [ at <> "缺少电头" | T.null (T.strip s.dateline) ]
+ where
+  at = "第 " <> tshow index <> " 篇（" <> s.headline <> "）："
+
+-- | 主编交版。
+publishTool :: Set.Set Text -> Map.Map Text Filed -> IORef (Maybe Layout) -> LT.AgentTool Layout
+publishTool items filedMap slot =
   L.agentTool
     "publish_edition"
-    "提交整期日报。只调用一次；条目编号有误时会返回错误，改正后重新提交。"
-    (L.jsonParams editionSchema)
-    \_ edition _ _ ->
-      case unknownIds known (allStories edition) of
+    "提交整期编排与评论。只调用一次；没有通过检查时会返回问题清单，改正后重新提交。"
+    (L.jsonParams layoutSchema)
+    \_ layout _ _ ->
+      case layoutProblems items filedMap layout of
         [] -> do
-          writeIORef slot (Just edition)
-          pure (stopResult "日报已提交。")
-        bad -> pure (LT.errorToolResult ("以下条目编号不存在，请改正后重新提交：" <> T.intercalate "、" bad))
+          writeIORef slot (Just layout)
+          pure (stopResult "已交版。")
+        problems -> pure (problemsResult problems)
  where
-  editionSchema =
+  placementSchema =
     objectOf
-      [ ("editorial", S.Required (stringField "射命丸文的编者按，2 到 4 句"))
-      , ("headlines", S.Required (arrayOf storySchema 1 "今日头条，3 到 6 条"))
+      [ ("refs", S.Required (arrayOf (stringField "稿件编号") 1 "引用的分区稿件编号；列出几篇表示合并"))
+      , ("role", S.Required (choice ["头条", "消息", "简讯"] "在版面上的角色"))
+      , ("kicker", S.Optional (stringField "改写后的引题"))
+      , ("headline", S.Optional (stringField "改写后的主题；合并时必填"))
+      , ("subheadline", S.Optional (stringField "改写后的副题"))
+      , ("dateline", S.Optional (stringField "改写后的电头"))
+      , ("lead", S.Optional (stringField "改写后的导语；合并时必填"))
+      , ("body", S.Optional (arrayOf (stringField "一段") 0 "改写后的主体各段；合并时必填"))
+      , ("background", S.Optional (stringField "改写后的背景"))
+      , ("extra_sources", S.Optional (arrayOf sourceRefSchema 0 "补充的报道，条目编号来自 search_items"))
+      ]
+  layoutSchema =
+    objectOf
+      [ ("commentary_title", S.Required (stringField "评论的标题"))
+      , ("commentary", S.Required (arrayOf (stringField "一段") 3 "评论的各段"))
       ,
-        ( "sections"
+        ( "pages"
         , S.Required
             ( arrayOf
                 ( objectOf
-                    [ ("desk", S.Required (stringField "栏目名：中国大陆、港澳台、日本、朝鲜半岛或东南亚"))
-                    , ("stories", S.Required (arrayOf storySchema 0 "本栏目的稿件"))
+                    [ ("board", S.Required (choice (map fst boards) "版面"))
+                    , ("stories", S.Required (arrayOf placementSchema 1 "本版的稿件，按版面上的先后排列"))
                     ]
                 )
-                1
-                "分区栏目"
+                2
+                "各版面，按版次排列"
             )
         )
-      , ("outside_view", S.Required (arrayOf storySchema 0 "外部视角，3 到 8 条"))
       ]
 
-unknownIds :: Set.Set Text -> [Story] -> [Text]
-unknownIds known stories = Set.toList (Set.fromList [ref.itemId | story <- stories, ref <- story.sources, not (Set.member ref.itemId known)])
+-- | 整期编排的问题。
+layoutProblems :: Set.Set Text -> Map.Map Text Filed -> Layout -> [Text]
+layoutProblems items filedMap layout =
+  [ "稿件编号不存在：" <> r | r <- allRefs, not (Map.member r filedMap) ]
+    <> [ "稿件 " <> r <> " 被安排了不止一次" | (r, n) <- Map.toList (Map.fromListWith (+) [(r, 1 :: Int) | r <- allRefs]), n > 1 ]
+    <> [ "补充来源的条目编号不存在：" <> ref.itemId | p <- placements, ref <- fromMaybe [] p.extraSources, not (Set.member ref.itemId items) ]
+    <> [ "合并 " <> T.intercalate "、" p.refs <> " 时必须写出 headline、lead 与 body" | p <- placements, length p.refs > 1, isNothing p.headline || isNothing p.lead || isNothing p.body ]
+    <> [ "全报应有且只有一篇头条，现在有 " <> tshow n <> " 篇" | let n = length [() | p <- placements, p.role == "头条"], n /= 1 ]
+    <> [ "头条应是要闻版的第一篇" | not frontLeads ]
+    <> [ "版面 " <> b <> " 出现了不止一次" | (b, n) <- Map.toList (Map.fromListWith (+) [(page.board, 1 :: Int) | page <- layout.pages]), n > 1 ]
+    <> [ "以下重要性 4 以上的稿件没有安排，请编进合适的版面（可以合并）：" <> T.intercalate "、" missing | not (null missing) ]
+    <> [ "重要性 3 以上的稿件共 " <> tshow (length important) <> " 篇，只用了 " <> tshow used <> " 篇，至少要用 " <> tshow required <> " 篇"
+       | used < required
+       ]
+ where
+  placements = concatMap (.stories) layout.pages
+  allRefs = concatMap (.refs) placements
+  placedSet = Set.fromList allRefs
+  important = [f.storyId | f <- Map.elems filedMap, f.story.importance >= 3]
+  missing = [f.storyId | f <- Map.elems filedMap, f.story.importance >= 4, not (Set.member f.storyId placedSet)]
+  used = length (filter (`Set.member` placedSet) important)
+  required = (length important * 7 + 9) `div` 10
+  frontLeads = case [page | page <- layout.pages, page.board == "要闻"] of
+    page : _ | first : _ <- page.stories -> first.role == "头条"
+    _ -> False
 
 --------------------------------------------------------------------------------
 -- 运行智能体
 --------------------------------------------------------------------------------
 
 {- | 先用主模型；产出不合格时换备用模型重跑。返回采用的那次结果和全部问题记录。
-备用模型也不合格时，取两次里有产出的那次。
+同一次运行里主模型已经两次不合格时，直接用备用模型。备用模型也不合格时，取有产出的那次。
 -}
 withFallback :: Env -> Text -> ((Text, LMo.Model) -> IO (Run a)) -> (a -> [Text]) -> IO (Run a, [Text])
 withFallback env label attempt check = do
@@ -490,30 +583,30 @@ withFallback env label attempt check = do
     _ -> tryPrimary
  where
   tryPrimary = do
-      first <- attempt env.primary
-      let firstProblems = problemsOf first
-      if null firstProblems
-        then pure (first, [])
-        else case env.fallback of
-          Nothing -> pure (first, map (tagWith first) firstProblems)
-          Just backup -> do
-            atomicModifyIORef' env.primaryFailures \n -> (n + 1, ())
-            say ("[" <> label <> "] " <> fst env.primary <> " 的产出不合格（" <> T.intercalate "；" firstProblems <> "），改用 " <> fst backup)
-            second <- attempt backup
-            let secondProblems = problemsOf second
-                notes = map (tagWith first) firstProblems <> map (tagWith second) secondProblems
-                combined run =
-                  Run
-                    { value = run.value
-                    , modelName = run.modelName
-                    , inputTokens = first.inputTokens + second.inputTokens
-                    , outputTokens = first.outputTokens + second.outputTokens
-                    , failure = run.failure
-                    }
-            pure
-              if null secondProblems || isNothing first.value
-                then (combined second, notes)
-                else (combined first, notes)
+    first <- attempt env.primary
+    let firstProblems = problemsOf first
+    if null firstProblems
+      then pure (first, [])
+      else case env.fallback of
+        Nothing -> pure (first, map (tagWith first) firstProblems)
+        Just backup -> do
+          atomicModifyIORef' env.primaryFailures \n -> (n + 1, ())
+          say ("[" <> label <> "] " <> fst env.primary <> " 的产出不合格（" <> T.intercalate "；" firstProblems <> "），改用 " <> fst backup)
+          second <- attempt backup
+          let secondProblems = problemsOf second
+              notes = map (tagWith first) firstProblems <> map (tagWith second) secondProblems
+              combined run =
+                Run
+                  { value = run.value
+                  , modelName = run.modelName
+                  , inputTokens = first.inputTokens + second.inputTokens
+                  , outputTokens = first.outputTokens + second.outputTokens
+                  , failure = run.failure
+                  }
+          pure
+            if null secondProblems || isNothing first.value
+              then (combined second, notes)
+              else (combined first, notes)
   problemsOf run = case run.value of
     Nothing -> ["没有提交结果" <> maybe "" ("：" <>) run.failure]
     Just value -> check value
@@ -568,7 +661,7 @@ logEvent :: Text -> L.AgentListener Void
 logEvent label event _ = case event of
   L.ToolExecutionStart _ tool arguments -> say ("[" <> label <> "] 调用 " <> tool <> " " <> T.take 80 (cleanText (tshow arguments)))
   L.ToolExecutionEnd _ tool result isError _
-    | isError -> say ("[" <> label <> "] " <> tool <> " 出错：" <> T.take 160 (LC.contentText " " result.content))
+    | isError -> say ("[" <> label <> "] " <> tool <> " 出错：" <> T.take 300 (LC.contentText " " result.content))
   L.TurnEnd message _ ->
     say . T.concat $
       [ "[" <> label <> "] 一轮结束：耗时 "

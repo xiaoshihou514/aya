@@ -7,8 +7,9 @@ import Aya.Collect (Collection (..), SourceStat (..), collect)
 import Aya.Config
 import Aya.Http (newHttp)
 import Aya.Llm
-import Aya.Report
-import Aya.Types (Edition, Item (..))
+import Aya.Paper
+import Aya.Types (Filed (..), Item (..), Layout (..), Ring (..))
+import Aya.Typst (typesetPaper)
 import Control.Monad (forM, unless, when)
 import Data.Aeson (ToJSON, eitherDecodeFileStrict)
 import Data.IORef (newIORef)
@@ -133,6 +134,7 @@ runEdition baseConfig runOpts = do
   http <- newHttp
   reader <- newReader http config.articleChars
   primaryFailures <- newIORef 0
+  styleGuide <- TIO.readFile config.styleFile
   let everything = result.items <> result.outerRest
       env =
         Env
@@ -144,6 +146,7 @@ runEdition baseConfig runOpts = do
           , primary
           , fallback
           , primaryFailures
+          , style = styleGuide
           }
   directory <- editionDirectory config result
   deskReports <- case runOpts.desksFile of
@@ -154,25 +157,29 @@ runEdition baseConfig runOpts = do
       pure reports
   editorReport <- runEditor env deskReports
   writeJson (directory </> "editor.json") editorReport
-  let (edition, usedFallback) = case editorReport.edition of
+  let filed = concatMap (.stories) deskReports
+      (layout, usedFallback) = case editorReport.layout of
         Just published -> (published, False)
-        Nothing -> (fallbackEdition deskReports, True)
-  writeJson (directory </> "edition.json") (edition :: Edition)
+        Nothing -> (fallbackLayout filed, True)
   finishedAt <- getCurrentTime
-  let report =
-        renderReport
-          ReportMeta
-            { collection = result
-            , itemsById = env.itemsById
-            , deskReports
-            , editorReport
-            , usedFallbackEdition = usedFallback
-            , finishedAt
-            }
-          edition
-      path = directory </> "report.md"
-  TIO.writeFile path report
-  TIO.putStrLn ("日报已写入 " <> T.pack path)
+  let paper =
+        Paper
+          { masthead = "文々。新聞"
+          , subtitle = "东亚版"
+          , dateText = longDate result.editionDay
+          , editor = "射命丸文"
+          , commentaryTitle = layout.commentaryTitle
+          , commentary = layout.commentary
+          , pages = resolvePages (Map.fromList [(f.storyId, f) | f <- filed]) env.itemsById layout
+          , colophon = colophonLines result deskReports editorReport usedFallback finishedAt
+          }
+      markdownPath = directory </> "report.md"
+  TIO.writeFile markdownPath (renderMarkdown paper)
+  TIO.putStrLn ("日报已写入 " <> T.pack markdownPath)
+  typeset <- typesetPaper config.templateFile directory paper
+  case typeset of
+    Right pdf -> TIO.putStrLn ("报纸版式已写入 " <> T.pack pdf)
+    Left problem -> TIO.putStrLn problem
  where
   deskOrder name = length (takeWhile (\d -> d.deskName /= name) desks)
 
@@ -223,3 +230,29 @@ writeJson path = BL.writeFile path . encodePretty
 
 tshow :: (Show a) => a -> Text
 tshow = T.pack . show
+
+-- | 报纸末尾的“本期说明”。
+colophonLines :: Collection -> [DeskReport] -> EditorReport -> Bool -> UTCTime -> [Text]
+colophonLines result reports editorReport usedFallback finishedAt =
+  [ "采集：主体源 " <> count core <> " 个（失败 " <> count (failed core) <> " 个），外围源 " <> count outer <> " 个（失败 "
+      <> count (failed outer) <> " 个）；时间窗内标题 " <> tshow (sum (map (.fresh) stats)) <> " 条，交给编辑 "
+      <> tshow (sum (map (.kept) stats)) <> " 条（外围源按关键词预筛）。"
+  , "分区编辑：" <> T.intercalate "；" [deskLabel r | r <- reports] <> "。"
+  , "主编：" <> (if usedFallback then "未能交版，按分区稿件的建议版面直接拼版" else editorReport.model) <> "。"
+  , "词元用量：输入约 " <> tshow inputTotal <> "，输出约 " <> tshow outputTotal <> "。"
+  ]
+    <> [ "备用模型与问题记录：" <> T.intercalate "；" problems <> "。" | not (null problems) ]
+    <> [ "未能抓取：" <> T.intercalate "、" [s.name <> "（" <> fromMaybe "" s.failure <> "）" | s <- stats, isJust s.failure] <> "。" | any (isJust . (.failure)) stats ]
+    <> [ "生成时间：" <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M" (utcToLocalTime (hoursToTimeZone 8) finishedAt)) <> "（东八区）。" ]
+ where
+  stats = result.stats
+  core = [s | s <- stats, s.ring == Core]
+  outer = [s | s <- stats, s.ring == Outer]
+  failed = filter (isJust . (.failure))
+  count = tshow . length
+  deskLabel r =
+    r.desk <> (if T.null r.part then "" else "（" <> r.part <> "）") <> " " <> tshow r.headlineCount <> " 条标题，交稿 " <> tshow (length r.stories) <> " 篇，" <> r.model
+  problems = nubOrd (concatMap (.problems) reports <> editorReport.problems)
+  inputTotal = sum (map (.inputTokens) reports) + editorReport.inputTokens
+  outputTotal = sum (map (.outputTokens) reports) + editorReport.outputTokens
+  nubOrd = foldr (\x acc -> if x `elem` acc then acc else x : acc) []

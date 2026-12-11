@@ -16,6 +16,10 @@ data Config = Config
   { llm :: LlmConfig
   , sourcesFile :: FilePath
   -- ^ 新闻源列表，相对于当前目录。
+  , styleFile :: FilePath
+  -- ^ 写作规范，放进编辑的系统提示词。
+  , templateFile :: FilePath
+  -- ^ Typst 报纸模板。
   , outputDir :: FilePath
   -- ^ 每期的产物放在它下面以日期命名的目录里。
   , windowHours :: Int

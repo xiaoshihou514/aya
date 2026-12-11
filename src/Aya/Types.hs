@@ -12,8 +12,13 @@ module Aya.Types (
   -- * 稿件
   SourceRef (..),
   Story (..),
-  Section (..),
-  Edition (..),
+  Filed (..),
+
+  -- * 版面
+  boards,
+  Placement (..),
+  Page (..),
+  Layout (..),
 ) where
 
 import Aya.Json (fieldOptions, snakeOptions)
@@ -133,10 +138,29 @@ instance FromJSON SourceRef where
 instance ToJSON SourceRef where
   toJSON = genericToJSON snakeOptions
 
--- | 一条稿件：一个事件，可能综合多家媒体。
+{- | 一篇稿件，按消息的结构写：标题（引题、主题、副题）、电头、导语、主体、背景。
+简讯只有导语，主体为空。
+-}
 data Story = Story
-  { title :: Text
-  , summary :: Text
+  { kicker :: Maybe Text
+  -- ^ 引题。
+  , headline :: Text
+  -- ^ 主题。
+  , subheadline :: Maybe Text
+  -- ^ 副题。
+  , dateline :: Text
+  -- ^ 电头里的“地点+月日”，例如“东京12月10日”。
+  , lead :: Text
+  -- ^ 导语。
+  , body :: [Text]
+  -- ^ 主体的各段。
+  , background :: Maybe Text
+  , kind :: Text
+  -- ^ 体裁：消息或简讯。
+  , board :: Text
+  -- ^ 建议的版面。
+  , region :: Text
+  -- ^ 涉及的国家或地区。
   , importance :: Int
   , sources :: [SourceRef]
   }
@@ -144,35 +168,100 @@ data Story = Story
 
 instance FromJSON Story where
   parseJSON = withObject "Story" \o ->
-    Story <$> o .: "title" <*> o .: "summary" <*> o .:? "importance" .!= 3 <*> o .: "sources"
+    Story
+      <$> o .:? "kicker"
+      <*> o .: "headline"
+      <*> o .:? "subheadline"
+      <*> o .: "dateline"
+      <*> o .: "lead"
+      <*> o .:? "body" .!= []
+      <*> o .:? "background"
+      <*> o .:? "kind" .!= "消息"
+      <*> o .:? "board" .!= "时政外交"
+      <*> o .:? "region" .!= ""
+      <*> o .:? "importance" .!= 3
+      <*> o .: "sources"
 
 instance ToJSON Story where
   toJSON = genericToJSON snakeOptions
 
--- | 日报的一个栏目。
-data Section = Section
-  { desk :: Text
-  , stories :: [Story]
+-- | 分区编辑交来的一篇稿件，带稿件编号。
+data Filed = Filed
+  { storyId :: Text
+  , desk :: Text
+  , story :: Story
   }
   deriving stock (Show, Generic)
 
-instance FromJSON Section where
+instance FromJSON Filed where
+  parseJSON = genericParseJSON fieldOptions
+
+instance ToJSON Filed where
+  toJSON = genericToJSON fieldOptions
+
+--------------------------------------------------------------------------------
+-- 版面
+--------------------------------------------------------------------------------
+
+-- | 版面及各版的分工，按版次排列。第一版是要闻版。
+boards :: [(Text, Text)]
+boards =
+  [ ("要闻", "全区最重要的新闻，第一条是头条")
+  , ("时政外交", "各国和地区的内政（选举、立法、政府人事、施政），双边与多边外交")
+  , ("经济科技", "宏观经济、贸易、金融市场、产业与企业，科技与网络安全")
+  , ("安全社会", "军事、国防、领土与海洋争端、公共安全，社会、法治、教育、医疗、文化")
+  , ("国际视野", "东亚以外的媒体如何报道东亚，以及源头不在东亚、但影响东亚的事件")
+  ]
+
+{- | 主编对一篇稿件的安排：引用一篇或几篇分区稿件，指定在版面上的角色，可以改写标题与正文。
+引用几篇稿件时表示合并，此时必须给出合并后的主题、导语与主体。
+-}
+data Placement = Placement
+  { refs :: [Text]
+  , role :: Text
+  -- ^ 头条、消息或简讯。
+  , kicker :: Maybe Text
+  , headline :: Maybe Text
+  , subheadline :: Maybe Text
+  , dateline :: Maybe Text
+  , lead :: Maybe Text
+  , body :: Maybe [Text]
+  , background :: Maybe Text
+  , extraSources :: Maybe [SourceRef]
+  -- ^ 主编检索到、要补充进来的报道。
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON Placement where
   parseJSON = genericParseJSON snakeOptions
 
-instance ToJSON Section where
+instance ToJSON Placement where
   toJSON = genericToJSON snakeOptions
 
--- | 一期日报。
-data Edition = Edition
-  { editorial :: Text
-  , headlines :: [Story]
-  , sections :: [Section]
-  , outsideView :: [Story]
+-- | 一个版面上的稿件，按版面上的先后排列。
+data Page = Page
+  { board :: Text
+  , stories :: [Placement]
   }
   deriving stock (Show, Generic)
 
-instance FromJSON Edition where
+instance FromJSON Page where
   parseJSON = genericParseJSON snakeOptions
 
-instance ToJSON Edition where
+instance ToJSON Page where
+  toJSON = genericToJSON snakeOptions
+
+-- | 主编交来的整期编排：各版面，以及署名评论。
+data Layout = Layout
+  { commentaryTitle :: Text
+  , commentary :: [Text]
+  -- ^ 评论的各段。
+  , pages :: [Page]
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON Layout where
+  parseJSON = genericParseJSON snakeOptions
+
+instance ToJSON Layout where
   toJSON = genericToJSON snakeOptions
