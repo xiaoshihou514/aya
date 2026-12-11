@@ -61,8 +61,10 @@
 #let masthead = {
   set par(first-line-indent: 0pt, justify: false)
   grid(
-    columns: (1fr, auto),
-    align: (left + bottom, right + bottom),
+    columns: (auto, 1fr, auto),
+    column-gutter: 5mm,
+    align: (left + horizon, left + horizon, right + bottom),
+    image("icon.png", height: 34mm),
     text(font: serif, weight: 900, size: 86pt, fill: red, tracking: 0.06em, data.masthead),
     {
       set text(font: sans, size: 9pt, fill: muted)
@@ -166,9 +168,15 @@
 }
 
 // 依次把每一项放进当前最短的一栏，阅读顺序大致从左到右、从上到下。
-#let balance(entries, n) = {
+#let balance(entries, n, seed: none) = {
   let cols = range(n).map(_ => ())
   let heights = range(n).map(_ => 0)
+  // 预置项（例如头版的导读）固定放在最后一栏的顶端。
+  if seed != none {
+    let (weight, body) = seed
+    cols.at(n - 1).push(body)
+    heights.at(n - 1) += weight
+  }
   for (weight, body) in entries {
     let shortest = 0
     for i in range(n) { if heights.at(i) < heights.at(shortest) { shortest = i } }
@@ -235,16 +243,26 @@
   }
 })
 
-#let commentary-box = block(width: 100%, breakable: true, fill: tint, inset: 10pt, above: 1.4em, {
+// 东亚时评：头版底部通栏，标题在上，正文平衡地分成三栏，末尾署名配头像。
+#let commentary-box = block(width: 100%, breakable: true, fill: tint, inset: (x: 12pt, y: 10pt), above: 1.4em, stroke: (top: 2pt + red), {
   set par(first-line-indent: 0pt)
-  label-text("文文评论", size: 12pt)
+  label-text("东亚时评", size: 12pt)
   v(4pt)
-  par(justify: false, text(weight: 900, size: 17pt, data.commentary_title))
-  v(4pt)
-  set text(font: kai, size: 10.5pt)
-  set par(leading: 0.85em, spacing: 0.85em, first-line-indent: (amount: 2em, all: true))
-  for p in data.commentary { par(p) }
-  align(right, text(weight: "bold", "射命丸文"))
+  par(justify: false, text(weight: 900, size: 20pt, data.commentary_title))
+  v(6pt)
+  set text(font: kai, size: 1.05em)
+  set par(leading: 0.85em, spacing: 0.85em, first-line-indent: (amount: 2em, all: true), justify: true)
+  balanced-columns(3, {
+    for p in data.commentary { par(p) }
+    // 署名旁放主编的头像。
+    align(right, grid(
+      columns: 2,
+      column-gutter: 2mm,
+      align: horizon,
+      text(weight: "bold", "射命丸文"),
+      image("icon.png", height: 10mm),
+    ))
+  })
 })
 
 #let colophon = block(width: 100%, above: 1.6em, {
@@ -262,26 +280,10 @@
   let rest = stories.slice(calc.min(1, stories.len()))
   if p.number == 1 {
     masthead
-    if stories.len() > 0 {
-      head(stories.first(), 34pt, centered: true)
-      v(10pt)
-    }
-    grid(
-      columns: (2fr, 1fr),
-      column-gutter: 0pt,
-      inset: (x: gutter / 2, y: 0pt),
-      stroke: (x, _) => if x > 0 { (left: hairline) } else { none },
-      {
-        if stories.len() > 0 { balanced-columns(2, story-text(stories.first())) }
-        line(length: 100%, stroke: 0.8pt + ink)
-        v(8pt)
-        column-grid(balance(rest.map(s => (story-weight(s), story(s, size: 17pt))), 2))
-      },
-      {
-        index-box
-        commentary-box
-      },
-    )
+    if stories.len() > 0 { lead-story(stories.first(), 34pt, 3) }
+    // 头版：要闻三栏，导读放在第三栏顶端；底部是通栏的东亚时评。
+    column-grid(balance(rest.map(s => (story-weight(s), story(s, size: 17pt))), 3, seed: (220, index-box)))
+    commentary-box
     briefs-block(p.briefs, 3)
   } else {
     if stories.len() > 0 { lead-story(stories.first(), 26pt, 3) }

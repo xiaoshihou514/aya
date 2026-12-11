@@ -10,16 +10,20 @@ import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.Directory (copyFile, findExecutable)
+import System.Directory (copyFile, findExecutable, listDirectory)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 
--- | 在出版目录里写出 @paper.json@ 与 @paper.typ@，编译成 @report.pdf@。返回 PDF 路径或失败原因。
+{- | 在出版目录里写出 @paper.json@，复制模板 @paper.typ@ 及模板目录里的图片（例如报头的图标），
+编译成 @report.pdf@。返回 PDF 路径或失败原因。
+-}
 typesetPaper :: FilePath -> FilePath -> Paper -> IO (Either Text FilePath)
 typesetPaper template directory paper = do
   BL.writeFile (directory </> "paper.json") (encodePretty paper)
   copyFile template (directory </> "paper.typ")
+  assets <- filter ((`elem` [".png", ".jpg", ".jpeg", ".svg"]) . takeExtension) <$> listDirectory (takeDirectory template)
+  mapM_ (\asset -> copyFile (takeDirectory template </> asset) (directory </> asset)) assets
   typst <- findExecutable "typst"
   case typst of
     Nothing -> pure (Left "找不到 typst 命令，只生成了 paper.json 与 paper.typ")

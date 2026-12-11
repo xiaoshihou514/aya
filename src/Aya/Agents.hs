@@ -166,6 +166,7 @@ runDesk env desk index total items = do
       prefix = desk.code <> (if total == 1 then "" else tshow index)
       label = desk.deskName <> (if T.null part then "" else "（" <> part <> "）")
       known = Set.fromList (map (.itemId) items)
+      names = Map.fromList [(item.itemId, item.sourceName) | item <- items]
       check stories =
         [ "只交了 " <> tshow (length stories) <> " 篇稿件"
         | length items >= 30
@@ -175,7 +176,7 @@ runDesk env desk index total items = do
       attempt model = do
         slot <- newIORef Nothing
         budget <- newIORef env.config.deskReadBudget
-        let tools = [compiled (readTool env budget), compiled (submitStoriesTool desk known slot)]
+        let tools = [compiled (readTool env budget), compiled (submitStoriesTool desk known names slot)]
         runAgent env label model (deskSystemPrompt env desk) tools (deskPrompt env desk items) submitNudge slot
   (run, problems) <- withFallback env label attempt check
   pure
@@ -200,17 +201,18 @@ deskBoards desk = case desk.ring of
 deskSystemPrompt :: Env -> Desk -> Text
 deskSystemPrompt env desk =
   T.unlines $
-    [ "你是《文々。新聞》东亚版的" <> desk.deskName <> "编辑，主编是射命丸文。"
+    [ "你是幻想乡新闻社《東亞視界》的" <> desk.deskName <> "编辑，主编是射命丸文。"
     , "任务：从给出的今日新闻标题中，选出与" <> desk.focus <> "有关、有新闻价值的事件，按消息体裁写成稿件。"
     , ""
     , "做法："
     , "1. 判断新闻价值：重要性（影响范围与程度）、时效性、显著性（涉及的国家、机构、人物）。体育、娱乐、天气、一般社会案件，除非影响重大，否则不选。"
-    , "2. 一个事件写一篇稿件。几家媒体报道同一事件时写成综合消息，sources 里列出每家媒体的条目编号，note 用一句话写这家媒体的角度、口径或独有信息。"
+    , "2. 一个事件写一篇稿件。几家媒体报道同一事件时写成综合消息，sources 里列出每家媒体的条目编号，note 按写作规范第四节第 7 条写这家媒体的侧重或独有信息。"
     , "3. 重要的事件写成消息（kind 为“消息”），主体 1 到 3 段；次要但值得一提的写成简讯（kind 为“简讯”），只写导语，不写主体和背景。"
     , "4. importance 取 1 到 5，按对整个东亚的影响打分，而不是按在本分区里的相对位置：5 只给影响整个东亚或牵动大国关系的事（例如大国首脑会晤、地区性军事危机、重大贸易与制裁措施），一个分区一般最多一两篇；4 是对一国全局有重大影响的事；3 是值得报道的一般要闻；2、1 是次要新闻。"
     , "5. board 填建议的版面：" <> T.intercalate "、" (deskBoards desk) <> "。region 填涉及的国家或地区，例如“日本”“韩国”“朝鲜”“中国香港”“台湾”。"
     , "6. 标题含义不明、或事件重要但细节不足时，用 read_article 细读正文，最多 " <> tshow env.config.deskReadBudget <> " 次，可以一次同时读几篇。读够了就交稿。"
-    , "7. 最后调用一次 submit_stories，交 6 到 15 篇稿件，按重要性从高到低排列。"
+    , "7. 措辞按写作规范第四节与第七节：消息来源只交代一次，间接引语用“表示”“指出”等，不用“说”，不写“报道说”“消息说”，不用口语。交稿时程序会检查这些措辞，不合格的句子会被退回。"
+    , "8. 最后调用一次 submit_stories，交 6 到 15 篇稿件，按重要性从高到低排列。"
     ]
       <> outerRules
       <> ["", env.style]
@@ -258,7 +260,7 @@ runEditor env reports = do
         | let placed = sum [length p.stories | p <- layout.pages]
         , placed < min 40 ((important * 3 + 4) `div` 5)
         ]
-          <> [ "评论太短（" <> tshow len <> " 字）" | let len = T.length (T.concat layout.commentary), len < 250 ]
+          <> [ "评论太短（" <> tshow len <> " 字）" | let len = T.length (T.concat layout.commentary), len < 600 ]
           <> chineseProblems (layout.commentaryTitle : layout.commentary)
       attempt model = do
         slot <- newIORef Nothing
@@ -285,7 +287,7 @@ runEditor env reports = do
 editorSystemPrompt :: Env -> Text
 editorSystemPrompt env =
   T.unlines $
-    [ "你是射命丸文，幻想乡的鸦天狗记者，《文々。新聞》的主编。今天要编东亚版日报，读者是关心东亚和东南亚局势的中文读者。"
+    [ "你是射命丸文，幻想乡新闻社《東亞視界》的主编。今天要编当日的报纸，读者是关心东亚和东南亚局势的中文读者。"
     , "各分区编辑已经按地区交来稿件，稿件编号形如 JP-3。你的工作是按版面编排，而不是按地区编排。"
     , ""
     , "本报的版面："
@@ -300,7 +302,7 @@ editorSystemPrompt env =
          , "5. 重要性在 4 以上的稿件必须全部用上（可以合并）；重要性 3 以上的至少用七成；其余视版面安排为简讯或舍弃。"
          , "6. 标题、电头、导语、主体不合规范时可以改写，给出改写后的字段；不改的字段省略。要看稿件全文用 view_story。"
          , "7. 需要补充其他媒体（包括没有进入分区的外国媒体）的报道时，用 search_items 查找，放进 extra_sources；必要时用 read_article 核实，最多 " <> tshow env.config.editorReadBudget <> " 次。"
-         , "8. 评论：栏目名“文文评论”，由你署名，400 到 600 字，分 3 到 5 段。体裁是新闻评论：就今天一两件最重要的事立论，论点明确，论据来自本期稿件，摆事实、讲道理。语气可以带一点天狗记者的自信和俏皮，但不失分寸，不编造事实。commentary_title 是评论的标题。"
+         , "8. 评论：栏目名“东亚时评”，由你署名，按写作规范第八节写，700 到 1000 字，分 4 到 6 段。以职业评论员的身份写作：引论以本期新闻为由头亮明论点，本论每段一个分论点并用本期稿件的事实论证，结论回扣论点、提出明确判断。用语庄重，不用比喻式俏皮话和口语，不用人设口吻。commentary_title 是表达论点的判断句。合并改写的稿件同样遵守措辞要求。"
          , "9. 最后调用一次 publish_edition 交版。"
          , ""
          , env.style
@@ -472,28 +474,50 @@ instance FromJSON StoriesParams where
   parseJSON = withObject "StoriesParams" \o -> StoriesParams <$> o .: "stories"
 
 -- | 分区编辑交稿。
-submitStoriesTool :: Desk -> Set.Set Text -> IORef (Maybe [Story]) -> LT.AgentTool StoriesParams
-submitStoriesTool desk known slot =
+submitStoriesTool :: Desk -> Set.Set Text -> Map.Map Text Text -> IORef (Maybe [Story]) -> LT.AgentTool StoriesParams
+submitStoriesTool desk known names slot =
   L.agentTool
     "submit_stories"
     "提交本分区写好的稿件。只调用一次；没有通过检查时会返回问题清单，改正后重新提交。"
     (L.jsonParams (objectOf [("stories", S.Required (arrayOf (storySchema (deskBoards desk)) 1 "稿件，按重要性从高到低"))]))
     \_ (StoriesParams stories) _ _ ->
-      case concatMap (storyProblems known) (zip [1 :: Int ..] stories) of
+      case concatMap (storyProblems known names) (zip [1 :: Int ..] stories) of
         [] -> do
           writeIORef slot (Just stories)
           pure (stopResult ("已收到 " <> tshow (length stories) <> " 篇稿件。"))
         problems -> pure (problemsResult problems)
 
--- | 一篇稿件的问题：编号不存在、消息没有主体、标题太长。
-storyProblems :: Set.Set Text -> (Int, Story) -> [Text]
-storyProblems known (index, s) =
+-- | 一篇稿件的问题：编号不存在、消息没有主体、标题太长、措辞不合规范。
+storyProblems :: Set.Set Text -> Map.Map Text Text -> (Int, Story) -> [Text]
+storyProblems known names (index, s) =
   [ at <> "条目编号不存在：" <> ref.itemId | ref <- s.sources, not (Set.member ref.itemId known) ]
     <> [ at <> "体裁是消息，但没有主体" | s.kind == "消息", null (filter (not . T.null . T.strip) s.body) ]
     <> [ at <> "主题有 " <> tshow (T.length s.headline) <> " 个字，太长" | T.length s.headline > 30 ]
     <> [ at <> "缺少电头" | T.null (T.strip s.dateline) ]
+    <> map (at <>) (wordingProblems (T.intercalate "。" (s.lead : s.body <> maybe [] pure s.background)))
+    <> [ at <> "note 不必重复媒体名，也不以“报道”开头，请写这家媒体的侧重：" <> ref.note
+       | ref <- s.sources
+       , let media = Map.findWithDefault "\0" ref.itemId names
+       , media `T.isPrefixOf` ref.note || "报道" `T.isPrefixOf` ref.note
+       ]
  where
   at = "第 " <> tshow index <> " 篇（" <> s.headline <> "）："
+
+{- | 措辞检查，对应写作规范第四节与第七节：间接引语里的“说，”、“报道说”“消息说”一类的转述、
+一篇里超过两次的“据……报道”，以及常见的口语词。返回要改的句子。
+-}
+wordingProblems :: Text -> [Text]
+wordingProblems text =
+  [ "间接引语请用“表示”“指出”等，不用“说”：" <> s | s <- sentences, hasIndirectSay s ]
+    <> [ "不写“报道说”“消息说”“报道称”，交代一次来源后直接写行为主体：" <> s | s <- sentences, any (`T.isInfixOf` s) ["报道说", "消息说", "报道称", "据说"] ]
+    <> [ "“据……报道”出现了 " <> tshow n <> " 次，来源只需交代一次（最多两次）" | let n = length (filter citesMedia sentences), n > 2 ]
+    <> [ "口语词“" <> w <> "”请改用书面语：" <> s | s <- sentences, w <- colloquial, w `T.isInfixOf` s ]
+ where
+  sentences = filter (not . T.null) (map T.strip (T.split (`elem` ("。；" :: String)) text))
+  -- “说，”是间接引语；“说：“”是直接引语，可以保留。
+  hasIndirectSay s = "说，" `T.isInfixOf` s && not ("说：" `T.isInfixOf` s)
+  citesMedia s = "据" `T.isInfixOf` s && "报道" `T.isInfixOf` s
+  colloquial = ["打算", "马上", "大概", "搞", "这次", "啥", "没准"]
 
 -- | 主编交版。
 publishTool :: Set.Set Text -> Map.Map Text Filed -> IORef (Maybe Layout) -> LT.AgentTool Layout
@@ -550,6 +574,9 @@ layoutProblems items filedMap layout =
     <> [ "缺少要闻版" | null front ]
     <> [ "要闻版的第一篇应是全报头条（role 为“头条”）" | page <- take 1 front, not (startsWithLead page) ]
     <> [ "版面 " <> b <> " 出现了不止一次" | (b, n) <- Map.toList (Map.fromListWith (+) [(page.board, 1 :: Int) | page <- layout.pages]), n > 1 ]
+    <> [ "评论请以职业评论员的身份写作，不用“" <> w <> "”" | w <- ["天狗", "诸位", "各位", "本记者", "射命丸", "主编"], any (w `T.isInfixOf`) (layout.commentaryTitle : layout.commentary) ]
+    <> map ("评论：" <>) (wordingProblems (T.intercalate "。" layout.commentary))
+    <> concat [map (("改写的稿件（" <> T.intercalate "、" p.refs <> "）：") <>) (wordingProblems (T.intercalate "。" (maybe [] pure p.lead <> fromMaybe [] p.body))) | p <- placements]
  where
   placements = concatMap (.stories) layout.pages
   front = [page | page <- layout.pages, page.board == "要闻"]

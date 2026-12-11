@@ -57,7 +57,7 @@ parser :: ParserInfo Options
 parser =
   info
     (options <**> helper)
-    (fullDesc <> progDesc "射命丸文：抓取东亚与东南亚主流媒体的当日新闻，整理成中文日报《文々。新聞》。")
+    (fullDesc <> progDesc "射命丸文：抓取东亚与东南亚主流媒体的当日新闻，整理成中文日报《東亞視界》。")
  where
   options =
     Options
@@ -183,7 +183,7 @@ publish config directory result deskReports editorReport = do
   let paper =
         Paper
           { masthead = "東亞視界"
-          , subtitle = "文々。新聞社 出版"
+          , subtitle = "幻想乡新闻社 出版"
           , dateText = longDate result.editionDay
           , editor = "射命丸文"
           , commentaryTitle = layout.commentaryTitle
