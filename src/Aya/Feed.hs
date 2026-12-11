@@ -24,6 +24,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time (Day, UTCTime)
+import Control.DeepSeq (NFData)
+import GHC.Generics (Generic)
 import Text.HTML.TagSoup
 import Text.Regex.TDFA ((=~))
 
@@ -35,7 +37,12 @@ data RawItem = RawItem
   , day :: Maybe Day
   , summary :: Text
   }
-  deriving stock (Show)
+  deriving stock (Show, Generic)
+
+{- | 条目要在解析之后立即完全求值：惰性的字段引用着整份解析出的标签列表，
+不求值的话，一百多个源的标签列表会一直留到写出 JSON 时（实测最大驻留约 2GB）。
+-}
+instance NFData RawItem
 
 -- | 合并空白、去掉首尾空白。
 cleanText :: Text -> Text

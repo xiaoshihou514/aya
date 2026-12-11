@@ -51,6 +51,7 @@ library
     , case-insensitive
     , containers
     , crypton-connection
+    , deepseq
     , directory
     , filepath
     , http-client

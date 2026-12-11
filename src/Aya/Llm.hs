@@ -16,8 +16,8 @@ module Aya.Llm (
 import Aya.Json (fieldOptions)
 import Baize.AI qualified as B
 import Baize.Api.OpenAICompletions (openAICompletionsApi)
-import Baize.ModelSchema (Modality (..), zeroCost)
-import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), genericParseJSON, genericToJSON)
+import Baize.ModelSchema (Modality (..), ModelThinkingLevel (..), ThinkingLevel (..), zeroCost)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (..), genericParseJSON, genericToJSON, object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (maybeToList)
 import Data.Text (Text)
@@ -35,10 +35,26 @@ data ProxyConfig = ProxyConfig
   , baseUrl :: Text
   -- ^ 含 @/v1@。
   , apiKeyEnv :: Maybe Text
-  , models :: [Text]
+  , models :: [ProxyModel]
   , contextWindow :: Int
   }
   deriving stock (Show, Generic)
+
+{- | 反代上的一个模型。配置里可以只写模型编号，也可以写成 @{"id": …, "reasoning": true}@：
+支持推理的模型会按思考强度发送 @reasoning_effort@，包括 @xhigh@。
+-}
+data ProxyModel = ProxyModel
+  { modelId :: Text
+  , reasoning :: Bool
+  }
+  deriving stock (Show)
+
+instance FromJSON ProxyModel where
+  parseJSON (String identifier) = pure (ProxyModel identifier False)
+  parseJSON value = withObject "ProxyModel" (\o -> ProxyModel <$> o .: "id" <*> o .:? "reasoning" .!= False) value
+
+instance ToJSON ProxyModel where
+  toJSON m = object ["id" .= m.modelId, "reasoning" .= m.reasoning]
 
 proxyOptions :: Options
 proxyOptions = fieldOptions{fieldLabelModifier = \field -> if field == "proxyId" then "id" else field}
@@ -113,7 +129,7 @@ proxyProvider proxy =
     (B.createProviderOptions proxy.proxyId (B.ApiKeyOnly auth) (B.ChatByApi [B.someChatApi openAICompletionsApi] Map.empty))
       { B.cpName = Just proxy.proxyId
       , B.cpBaseUrl = Just proxy.baseUrl
-      , B.cpModels = [B.AnyChat (B.SomeModel (chatModel proxy identifier)) | identifier <- proxy.models]
+      , B.cpModels = [B.AnyChat (B.SomeModel (chatModel proxy m)) | m <- proxy.models]
       }
  where
   auth = case proxy.apiKeyEnv of
@@ -131,8 +147,8 @@ placeholderKeyAuth =
     }
 
 -- | 反代上的一个聊天模型。
-chatModel :: ProxyConfig -> Text -> B.Model 'B.OpenAICompletions
-chatModel proxy identifier =
+chatModel :: ProxyConfig -> ProxyModel -> B.Model 'B.OpenAICompletions
+chatModel proxy ProxyModel{modelId = identifier, reasoning} =
   B.KnownModel
     B.WOpenAICompletions
     Nothing
@@ -147,8 +163,9 @@ chatModel proxy identifier =
       , B.mfHeaders = []
       , B.mfRank = Nothing
       , B.mfLabel = Nothing
-      , B.mfReasoning = False
-      , B.mfThinkingLevelMap = Nothing
+      , B.mfReasoning = reasoning
+      , -- xhigh 只有在映射表里给出字符串时才算支持；其余等级用 OpenAI 的默认写法。
+        B.mfThinkingLevelMap = if reasoning then Just (Map.fromList [(MTLLevel TLXhigh, Just "xhigh")]) else Nothing
       , B.mfPromptCache = Nothing
       , B.mfContextWindow = proxy.contextWindow
       , B.mfMaxTokens = 32000

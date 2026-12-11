@@ -18,7 +18,8 @@ import Aya.Time (eastAsia, eastAsiaDay)
 import Aya.Types
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem
-import Control.Exception (bracket_)
+import Control.DeepSeq (force)
+import Control.Exception (bracket_, evaluate)
 import Data.Aeson (FromJSON (..), ToJSON (..), genericParseJSON, genericToJSON)
 import Data.Char (isAlpha, isAscii)
 import Data.List (nubBy)
@@ -147,7 +148,7 @@ fetchSource :: Http -> Day -> Source -> IO (Either Text [RawItem])
 fetchSource http today source = do
   let address = expandDate today source.url
   page <- fetchText http address
-  case page of
+  either (pure . Left) (fmap Right . evaluate . force) =<< case page of
     Left problem -> pure (Left problem)
     Right body -> case source.fetcher of
       Rss -> pure (Right (parseFeed address body))

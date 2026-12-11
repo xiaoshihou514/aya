@@ -1,6 +1,6 @@
 # aya（射命丸文）
 
-射命丸文是幻想乡的鸦天狗记者，《文々。新聞》的主编。这个智能体每天抓取东亚、东南亚主流媒体的当日新闻，再从欧美、俄罗斯、南亚、中东、拉美、非洲等地的媒体里挑出与东亚有关的报道，整理成一期中文日报。
+射命丸文是幻想乡的鸦天狗记者，文々。新聞社的主编。这个智能体每天抓取东亚、东南亚主流媒体的当日新闻，再从欧美、俄罗斯、南亚、中东、拉美、非洲等地的媒体里挑出与东亚有关的报道，整理成一期中文日报《東亞視界》。
 
 它是[白泽](https://github.com/xiaoshihou514/baize)（pi-ai 的 Haskell 迁移）与[陆吾](https://github.com/xiaoshihou514/luwu)（pi-agent-core 的 Haskell 迁移）的第一个使用者。作为使用者的感想见 [docs/使用感想.md](docs/使用感想.md)。
 
@@ -34,11 +34,14 @@
 
 ```sh
 cabal build
+export GEMINI_API_KEY=…                     # 用 Google 的模型时
 cabal run aya -- smoke                      # 用一次工具调用检查模型接入
+cabal run aya -- smoke local-proxy:gpt-5.6-luna
 cabal run aya -- collect                    # 只采集
 cabal run aya -- run                        # 采集并出报
 cabal run aya -- run --collection out/2026-12-11/collection.json   # 复用采集结果
-cabal run aya -- run --model gpt-5.6-luna --no-fallback             # 指定模型
+cabal run aya -- run --model local-proxy:gpt-5.6-luna --no-fallback  # 指定模型
+cabal run aya -- render out/2026-12-11                              # 只重新排版，不调用模型
 cabal run aya -- run --desk 日本 --desk 东南亚                       # 只跑部分分区（调试用）
 cabal run aya -- run --collection out/2026-12-11/collection.json \
                      --desks out/2026-12-11/desks.json             # 复用分区稿件，只重跑主编
@@ -48,13 +51,15 @@ cabal run aya -- run --collection out/2026-12-11/collection.json \
 
 ## 配置
 
+除了 `llm.proxies` 里的反代，白泽的全部内置提供商都可以直接用，模型取自白泽编译时嵌入的目录，密钥按白泽的规则从环境变量读取，例如 Google 读 `GEMINI_API_KEY`、Anthropic 读 `ANTHROPIC_API_KEY`。
+
 `aya.json`：
 
 | 字段 | 含义 |
 | --- | --- |
-| `llm.baseUrl` | OpenAI 兼容服务的地址（含 `/v1`），默认是本机反代 `http://127.0.0.1:10100/v1` |
-| `llm.apiKeyEnv` | 读取密钥的环境变量；不设置时用占位密钥 |
-| `llm.primaryModel`、`llm.fallbackModel` | 主模型与备用模型，默认 `cursor/grok-4.7` 与 `gpt-5.6-luna` |
+| `llm.primaryModel`、`llm.fallbackModel` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:gpt-5.6-luna`（思考强度 xhigh）与 `local-proxy:cursor/grok-4.7`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
+| `llm.proxies` | OpenAI 兼容的反代：`id`、`baseUrl`（含 `/v1`）、`apiKeyEnv`（不设置时用占位密钥）、`models`、`contextWindow`。`models` 的每一项可以只写编号，也可以写成 `{"id": …, "reasoning": true}`，支持推理的模型按思考强度发送 `reasoning_effort`。默认登记了本机反代 `http://127.0.0.1:10100/v1` 上的 `cursor/grok-4.7` 与 `gpt-5.6-luna` |
+| `llm.thinkingLevel` | 推理模型的思考强度：`minimal`、`low`、`medium`、`high`、`xhigh` |
 | `llm.maxTokens`、`llm.timeoutMs`、`llm.maxRetries` | 每次请求的输出上限、超时与重试 |
 | `windowHours` | 时间窗，默认 24 小时；只给日期的源按东八区日期判断 |
 | `maxHeadlinesPerRun` | 一次分区编辑最多看多少条标题 |

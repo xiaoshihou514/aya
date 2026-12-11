@@ -4,13 +4,13 @@
       {
         "id": "local-proxy",
         "baseUrl": "http://127.0.0.1:10100/v1",
-        "models": ["cursor/grok-4.7", "gpt-5.6-luna"],
+        "models": ["cursor/grok-4.7", {"id": "gpt-5.6-luna", "reasoning": true}],
         "contextWindow": 200000
       }
     ],
-    "primaryModel": "google:gemini-4-hydrogen",
-    "fallbackModel": "local-proxy:gpt-5.6-luna",
-    "thinkingLevel": "low",
+    "primaryModel": "local-proxy:gpt-5.6-luna",
+    "fallbackModel": "local-proxy:cursor/grok-4.7",
+    "thinkingLevel": "xhigh",
     "maxTokens": 24000,
     "timeoutMs": 300000,
     "maxRetries": 3
@@ -28,7 +28,7 @@
   "editorReadBudget": 6,
   "articleChars": 3500,
   "maxTurns": 6,
-  "agentTimeoutMinutes": 10,
+  "agentTimeoutMinutes": 15,
   "outerKeywords": [
     "China", "Chinese", "Beijing", "Xi Jinping", "Taiwan", "Taiwanese", "Taipei", "Hong Kong", "Macau", "Macao",
     "Japan", "Japanese", "Tokyo", "Takaichi", "Korea", "Korean", "Seoul", "Pyongyang", "Kim Jong Un",
