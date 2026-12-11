@@ -3,7 +3,7 @@
 // 版面分两种：新闻版（kind 为 news）与深度报道版（kind 为 feature）。
 //
 // 可读性的取舍：内页三栏、行距放宽；每一版在 10.5 到 8.6 磅之间取排得进一页的最大正文字号，
-// 8.6 磅、去掉配图仍排不下时，从最后一篇起把消息改作简讯。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
+// 8.6 磅、只留头条配图仍排不下时，从最后一篇起把消息改作简讯（栏内至少留两篇）。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
 // 候补用完仍有空余时，正文再放大到 12 磅以内。
 // 标题字号随正文按比例缩放。
 
@@ -439,7 +439,7 @@
       top: { masthead; if stories.len() > 0 { lead-story(stories.first(), 3.4em, show-image: lead-image) } },
       stories: rest,
       head-size: 1.7em,
-      seed: index-box,
+      seed: if p.at("index", default: true) { index-box } else { none },
       bottom: block(width: 100%, inset: (top: 1em), {
         for o in data.opinions.slice(0, calc.min(1, data.opinions.len())) { commentary-box(o) }
         briefs-block(p.briefs + extra, 3)
@@ -492,11 +492,23 @@
       let plan = plan-columns(parts, 3, region.width, size, config.ratio, config.keep, limit - top - bottom)
       top + bottom + plan.natural
     }
-    // 零、去掉全部配图、用最小字号仍排不下时，从最后一篇起把消息改作简讯，直到排得下。
-    let bare = (ratio: 0, keep: 0, lead: false)
+    // 零、只留版面头条的配图、用最小字号仍排不下时，从最后一篇起把消息改作简讯，直到排得下；
+    // 栏内至少留两篇，免得空出一栏。
     let n0 = page.stories.len()
-    let k = range(0, calc.max(n0, 1)).find(k => measure-with(demote(page, k), body-sizes.last(), (), bare) <= limit)
-    let p = demote(page, if k == none { 0 } else { k })
+    let most = calc.max(0, n0 - 3)
+    // 仍排不下时去掉头版的导读。
+    let variant(k, index) = { let q = demote(page, k); q.insert("index", index); q }
+    let fits-bare(k, lead, index) = measure-with(variant(k, index), body-sizes.last(), (), (ratio: 0, keep: 0, lead: lead)) <= limit
+    let choice = none
+    for (lead, index) in ((true, true), (false, true), (true, false), (false, false)) {
+      if choice == none {
+        let k = range(0, most + 1).find(k => fits-bare(k, lead, index))
+        if k != none { choice = (k: k, index: index) }
+      }
+    }
+    if choice == none { choice = (k: most, index: false) }
+    let k = choice.k
+    let p = variant(k, choice.index)
     let measure-page(size, extra, config) = {
       let parts = page-parts(p, extra, lead-image: config.lead)
       let top = measure(block(width: region.width, at-size(size, parts.top))).height / 1pt

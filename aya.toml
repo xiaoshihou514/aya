@@ -119,8 +119,8 @@ focus = "东亚以外的媒体如何报道东亚"
 [[boards]]
 name = "要闻"
 duty = "全区最重要的新闻，第一条是全报头条"
-min_stories = 4
-max_stories = 6
+min_stories = 3
+max_stories = 5
 outer = false
 criteria = [
   "入选：影响整个东亚或牵动大国关系的事件；一国全局性的重大政策、选举与高层人事；重大突发事件与灾难。",
@@ -225,8 +225,8 @@ exclude_domains = [
 [ideology]
 column = "东亚时评"
 byline = "射命丸文"
-min_chars = 700
-max_chars = 1000
+min_chars = 600
+max_chars = 900
 editor_notes = 3
 rerank_front = true
 max_turns = 4
