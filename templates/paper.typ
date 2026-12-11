@@ -101,12 +101,22 @@
     block(above: 0.75em, {
       let noted = sources.filter(x => x.note != "")
       if sources.len() > 1 and noted.len() > 1 {
+        // 最多列六家的说法，其余只列媒体名，免得来源喧宾夺主。
+        let shown = noted.slice(0, calc.min(6, noted.len()))
+        let others = sources.filter(x => not shown.contains(x))
         par(text(weight: "bold", fill: red, "各方说法"))
-        for x in noted {
+        for x in shown {
           par({
             link(x.url, text(weight: "bold", fill: ink, x.name))
             "　"
             x.note
+          })
+        }
+        if others.len() > 0 {
+          par({
+            "另有"
+            others.map(x => link(x.url, x.name)).join("、")
+            "报道。"
           })
         }
       } else {
@@ -152,7 +162,7 @@
   let noted = s.sources.filter(x => x.note != "")
   (s.headline.len() * 5 + s.lead.len() + s.body.map(x => x.len()).sum(default: 0)
     + (if background == none { 0 } else { background.len() })
-    + (if s.sources.len() > 1 { noted.map(x => x.note.len() + 30).sum(default: 0) } else { 60 }) + 150)
+    + (if s.sources.len() > 1 { noted.slice(0, calc.min(6, noted.len())).map(x => x.note.len() + 30).sum(default: 0) + 60 } else { 60 }) + 150)
 }
 
 // 依次把每一项放进当前最短的一栏，阅读顺序大致从左到右、从上到下。
