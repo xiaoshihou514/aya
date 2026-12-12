@@ -1,12 +1,18 @@
 {- | 语言编辑：只改语言，不改事实。
 
 先由程序做固定替换（配置里的 @replace@）与标点规范（汉字后面的半角逗号、分号、冒号、问号、
-叹号改成全角），再由模型分批通读改稿：每版按几篇一批（评论、深度报道各一批），并发运行。
+叹号改成全角），再由模型分批通读改稿：每版按几篇一批（编者按、评论、深度报道各一批），并发运行。
 模型像校对一样只提交改动：段落编号、原文里要改的一小段、改成什么、一句依据，不重抄全文。
 程序逐条检查：编号要存在，原文片段要找得到，改动不能大幅增写，改后措辞问题不能比原文多；
 不合格的改动丢弃，其余的照改。改稿清单写进 @step.copyedit.json@。
 -}
-module Aya.Steps.Copyedit (runCopyedit, mechanicalFixes) where
+module Aya.Steps.Copyedit (
+  Pass (..),
+  runCopyedit,
+  copyeditPass,
+  copyeditReport,
+  mechanicalFix,
+) where
 
 import Aya.Config (Config (..), CopyeditConfig (..), Replacement (..))
 import Aya.Edition
@@ -48,11 +54,32 @@ data Accepted = Accepted Text Text Text Text
 -- | 一批：名称与其中的段落。
 data Batch = Batch Text [Passage]
 
+-- | 一遍改稿的结果：按编号给出改后的整段文字，以及改动清单与运行记录。
+data Pass = Pass
+  { replacements :: Map.Map Text Text
+  , mechanical :: [(Text, Text, Text)]
+  , accepted :: [Accepted]
+  , runs :: [Run [Accepted]]
+  , problems :: [Text]
+  , batchCount :: Int
+  }
+
+-- | 改全部文字。
 runCopyedit :: Env -> Edition -> IO (Edition, StepReport)
-runCopyedit base edition = do
+runCopyedit env edition = do
+  pass <- copyeditPass env (const True) edition
+  pure (applyPassages pass.replacements edition, copyeditReport [pass])
+
+{- | 只改编号满足条件的段落，返回改后的文字（不直接改动基础信息）。流水线用它分两遍改：
+其他步骤运行时先改已有的稿件，它们完成后再改新写的编者按、评论与深度报道。
+-}
+copyeditPass :: Env -> (Text -> Bool) -> Edition -> IO Pass
+copyeditPass base wanted edition = do
   let cfg = base.config.copyedit
-      (fixed, mechanical) = mechanicalFixes cfg.replace edition
-      grouped = batches fixed
+      selected = [p | p <- passages edition, wanted p.ref]
+      mechanical = [(p.ref, p.text, fixed) | p <- selected, let fixed = mechanicalFix cfg.replace p.text, fixed /= p.text]
+      fixedText = Map.fromList [(r, after) | (r, _, after) <- mechanical] `Map.union` Map.fromList [(p.ref, p.text) | p <- selected]
+      grouped = batches edition [p{text = Map.findWithDefault p.text p.ref fixedText} | p <- selected]
   env <- stepEnv base cfg.model cfg.thinkingLevel
   semaphore <- newQSem (max 1 cfg.concurrency)
   results <- forConcurrently grouped \batch@(Batch name _) ->
@@ -61,47 +88,65 @@ runCopyedit base edition = do
             slot <- newIORef Nothing
             let tools = [compiled (submitTool batch slot)]
             runAgent env Limits{turns = cfg.maxTurns, minutes = cfg.timeoutMinutes} ("语言编辑·" <> name) model (systemPrompt env) tools (prompt batch) nudge slot
-      (run, problems) <- withFallback env ("语言编辑·" <> name) attempt (const [])
-      pure (run, problems)
+      withFallback env ("语言编辑·" <> name) attempt (const [])
   let accepted = concat [fromMaybe [] run.value | (run, _) <- results]
-      originals = Map.fromList [(p.ref, p.text) | p <- passages fixed]
-      replacements = Map.mapWithKey (\r edits -> foldl (\t (Accepted _ a b _) -> replaceFirst a b t) (Map.findWithDefault "" r originals) edits) (Map.fromListWith (flip (<>)) [(r, [e]) | e@(Accepted r _ _ _) <- accepted])
-      edited = applyPassages replacements fixed
-      runs = map fst results
-      combined =
-        Run
-          { value = Just ()
-          , modelName = T.intercalate "、" (nubText (map (.modelName) runs))
-          , inputTokens = sum (map (.inputTokens) runs)
-          , outputTokens = sum (map (.outputTokens) runs)
-          , failure = Nothing
-          }
-      summary =
-        "语言编辑：固定替换与标点 " <> tshow (length mechanical) <> " 处，通读改稿 " <> tshow (length accepted) <> " 处（"
-          <> tshow (length grouped) <> " 批），" <> combined.modelName <> "。"
-      details =
-        object
-          [ "mechanical" .= [object ["ref" .= r, "before" .= b, "after" .= a] | (r, b, a) <- mechanical]
-          , "edits" .= [object ["ref" .= r, "before" .= b, "after" .= a, "reason" .= why] | Accepted r b a why <- accepted]
-          ]
-  pure (edited, stepReport "copyedit" summary combined (concatMap snd results) details)
+      edited = Map.mapWithKey (\r edits -> foldl (\t (Accepted _ a b _) -> replaceFirst a b t) (Map.findWithDefault "" r fixedText) edits) (Map.fromListWith (flip (<>)) [(r, [e]) | e@(Accepted r _ _ _) <- accepted])
+  pure
+    Pass
+      { replacements = edited `Map.union` Map.fromList [(r, after) | (r, _, after) <- mechanical]
+      , mechanical
+      , accepted
+      , runs = map fst results
+      , problems = concatMap snd results
+      , batchCount = length grouped
+      }
  where
   nudge = "你还没有调用 submit_edits。请现在调用 submit_edits 提交改动；没有要改的就提交空列表。"
 
--- | 每版按篇分批，每批的字数不超过三千左右；评论一批；每篇深度报道一批。
-batches :: Edition -> [Batch]
-batches edition =
-  [ Batch (s.board <> (if total > 1 then tshow i else "")) [p | p <- all', unitOf p.ref `elem` ids]
-  | s <- edition.sections
-  , let groups = chunkBy 3000 [(a.articleId, articleChars a) | a <- s.articles <> s.reserve]
-        total = length groups
-  , (i, ids) <- zip [1 :: Int ..] groups
-  ]
-    <> [Batch "评论" [p | p <- all', "O" `T.isPrefixOf` p.ref] | not (null edition.opinions)]
-    <> [Batch ("深度报道" <> tshow i) [p | p <- all', unitOf p.ref == "F" <> tshow i] | (i, _) <- zip [1 :: Int ..] edition.features]
+-- | 几遍改稿合成一份记录。
+copyeditReport :: [Pass] -> StepReport
+copyeditReport passes = stepReport "copyedit" summary combined (concatMap (.problems) passes) details
  where
-  all' = passages edition
-  articleChars a = sum [T.length p.text | p <- all', unitOf p.ref == a.articleId]
+  runs = concatMap (.runs) passes
+  mechanical = concatMap (.mechanical) passes
+  accepted = concatMap (.accepted) passes
+  combined =
+    Run
+      { value = Just ()
+      , modelName = T.intercalate "、" (nubText (map (.modelName) runs))
+      , inputTokens = sum (map (.inputTokens) runs)
+      , outputTokens = sum (map (.outputTokens) runs)
+      , failure = Nothing
+      }
+  summary =
+    "语言编辑：固定替换与标点 " <> tshow (length mechanical) <> " 处，通读改稿 " <> tshow (length accepted) <> " 处（"
+      <> tshow (sum (map (.batchCount) passes)) <> " 批），" <> (if null runs then "未调用模型" else combined.modelName) <> "。"
+  details =
+    object
+      [ "mechanical" .= [object ["ref" .= r, "before" .= b, "after" .= a] | (r, b, a) <- mechanical]
+      , "edits" .= [object ["ref" .= r, "before" .= b, "after" .= a, "reason" .= why] | Accepted r b a why <- accepted]
+      ]
+
+{- | 分批：稿件按版、每批的字数不超过三千左右；编者按一批；评论一批；每篇深度报道一批。
+@selected@ 是要改的段落（已做过固定替换）。
+-}
+batches :: Edition -> [Passage] -> [Batch]
+batches edition selected =
+  filter (\(Batch _ items) -> not (null items)) $
+    [ Batch (s.board <> (if total > 1 then tshow i else "")) [p | p <- body, unitOf p.ref `elem` ids]
+    | s <- edition.sections
+    , let groups = chunkBy 3000 [(a.articleId, articleChars a.articleId) | a <- s.articles <> s.reserve, articleChars a.articleId > 0]
+          total = length groups
+    , (i, ids) <- zip [1 :: Int ..] groups
+    ]
+      <> [Batch "编者按" notes]
+      <> [Batch "评论" [p | p <- selected, "O" `T.isPrefixOf` p.ref]]
+      <> [Batch ("深度报道" <> tshow i) [p | p <- selected, unitOf p.ref == "F" <> tshow i] | (i, _) <- zip [1 :: Int ..] edition.features]
+ where
+  isArticle p = any (`T.isPrefixOf` p.ref) ["A", "R"]
+  notes = [p | p <- selected, isArticle p, ".note" `T.isSuffixOf` p.ref]
+  body = [p | p <- selected, isArticle p, not (".note" `T.isSuffixOf` p.ref)]
+  articleChars identifier = sum [T.length p.text | p <- body, unitOf p.ref == identifier]
 
 -- | 按字数把编号分组，每组不超过 @limit@（单篇超过时独占一组）。
 chunkBy :: Int -> [(Text, Int)] -> [[Text]]
@@ -194,14 +239,11 @@ replaceFirst needle replacement haystack = case T.breakOn needle haystack of
     | T.null rest -> haystack
     | otherwise -> before <> replacement <> T.drop (T.length needle) rest
 
-{- | 固定替换与标点规范，返回改后的基础信息与改动清单（编号、原文、改后）。
-@to@ 里包含 @from@ 时（例如“香港”换成“中国香港”），已经是 @to@ 的地方不再替换。
+{- | 一段文字的固定替换与标点规范。@to@ 里包含 @from@ 时（例如“香港”换成“中国香港”），
+已经是 @to@ 的地方不再替换。
 -}
-mechanicalFixes :: [Replacement] -> Edition -> (Edition, [(Text, Text, Text)])
-mechanicalFixes rules edition = (applyPassages (Map.fromList [(r, a) | (r, _, a) <- changes]) edition, changes)
- where
-  changes = [(p.ref, p.text, fixed) | p <- passages edition, let fixed = fix p.text, fixed /= p.text]
-  fix text = punctuation (foldl (flip replaceOne) text rules)
+mechanicalFix :: [Replacement] -> Text -> Text
+mechanicalFix rules text = punctuation (foldl (flip replaceOne) text rules)
 
 replaceOne :: Replacement -> Text -> Text
 replaceOne rule text

@@ -13,7 +13,7 @@ max_items_per_source = 50
 
 # 分区编辑与主编
 max_headlines_per_run = 450
-desk_concurrency = 3
+desk_concurrency = 7                # 七个分区同时运行
 desk_read_budget = 6
 editor_read_budget = 6
 article_chars = 3500
@@ -190,11 +190,12 @@ criteria = [
 ]
 
 ################################################################################
-# 流水线：主编交版之后依次运行。可用的步骤：
+# 流水线：主编交版之后运行，各步尽量并行（见 README）。steps 只决定启用哪些步骤。可用的步骤：
 #   feature   深度报道：选一个议题，检索公开信息，写成单独一版的长稿
 #   ideology  编辑部理念：按本报理念重排要闻版、加编者按、撰写评论
 #   copyedit  语言编辑：固定替换、标点规范，再由模型逐版改稿
-# 语言编辑放在最后，连同深度报道与评论一起改。
+# 深度报道在分区编辑交稿后就动笔，与主编同时进行；编辑部理念与语言编辑的第一遍（改已有稿件）
+# 在主编交版后同时开始；语言编辑的第二遍（改新写的编者按、评论与深度报道）与配图最后同时进行。
 ################################################################################
 
 [pipeline]
@@ -258,7 +259,7 @@ avoid = [
 
 [copyedit]
 thinking_level = "medium"         # 改稿不需要最高的思考强度；不写时用 llm.thinking_level
-concurrency = 3
+concurrency = 6
 max_turns = 3
 timeout_minutes = 15
 rules = [

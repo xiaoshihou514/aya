@@ -13,6 +13,8 @@ import Aya.Json (readJson, writeJson)
 import Aya.Llm
 import Aya.Paper
 import Aya.Pipeline (runPipeline, stepNames)
+import Aya.Steps.Feature (runFeature)
+import Control.Concurrent.Async (withAsync)
 import Aya.Runtime (Env (..))
 import Aya.Types (Desk (..), Item (..), Ring (..))
 import Aya.Typst (typesetPaper)
@@ -131,7 +133,7 @@ runCli = do
             deskReports <- readJson (directory </> "desks.json")
             editorReport <- readJson (directory </> "editor.json")
             pure (baseEdition config result deskReports editorReport)
-      publish config directory edition
+      rerender config directory edition
 
 -- | 采集并写出到当天的目录。
 collectNow :: Config -> IO Collection
@@ -214,18 +216,23 @@ runEdition baseConfig runOpts = do
       reports <- sortOn (\r -> (deskOrder r.desk, r.part)) <$> runDesks env runOpts.onlyDesks
       writeJson (directory </> "desks.json") reports
       pure reports
-  editorReport <- case runOpts.editorFile of
-    Just path -> readJson path
-    Nothing -> do
-      report <- runEditor env deskReports
-      writeJson (directory </> "editor.json") report
-      pure report
-  let base = baseEdition config result deskReports editorReport
-      steps = if runOpts.skipSteps then [] else if null runOpts.onlySteps then config.pipeline.steps else runOpts.onlySteps
-  writeJson (directory </> "edition.base.json") base
-  final <- runPipeline env directory steps base
-  publish config directory final
+  let steps = if runOpts.skipSteps then [] else if null runOpts.onlySteps then config.pipeline.steps else runOpts.onlySteps
+      -- 深度报道不依赖主编的编排：按分区编辑建议的版面临时拼出一期，在主编编排的同时动笔。
+      draft = baseEdition config result deskReports noEditor
+      early = if "feature" `elem` steps then withAsync ((draft,) <$> runFeature env draft) . (. Just) else ($ Nothing)
+  early \pending -> do
+    editorReport <- case runOpts.editorFile of
+      Just path -> readJson path
+      Nothing -> do
+        report <- runEditor env deskReports
+        writeJson (directory </> "editor.json") report
+        pure report
+    let base = baseEdition config result deskReports editorReport
+    writeJson (directory </> "edition.base.json") base
+    final <- runPipeline env directory steps pending base
+    publish config directory final
  where
+  noEditor = EditorReport{layout = Nothing, model = "", problems = [], inputTokens = 0, outputTokens = 0}
   deskOrder name = length (takeWhile (\d -> d.name /= name) baseConfig.desks)
 
 -- | 在已有的一期上单独运行流水线的步骤。
@@ -236,7 +243,7 @@ runSteps baseConfig directory stepOpts = do
   result <- readJson (directory </> "collection.json")
   start <- readJson (fromMaybe (directory </> "edition.base.json") stepOpts.input)
   env <- newEnv config result
-  final <- runPipeline env directory steps start
+  final <- runPipeline env directory steps Nothing start
   publish config directory final
 
 -- | 由采集结果、分区稿件与主编编排生成基础信息。主编没有交版时按建议版面直接拼版。
@@ -250,15 +257,20 @@ baseEdition config result deskReports editorReport =
     Just published -> (published, False)
     Nothing -> (fallbackLayout config.boards filed, True)
 
--- | 出版：配图，写出 edition.json，再输出 Markdown 与 Typst 报纸。
-publish :: Config -> FilePath -> Edition -> IO ()
-publish config directory edition = do
+-- | 重新排版：重新配图，再出版。
+rerender :: Config -> FilePath -> Edition -> IO ()
+rerender config directory edition = do
   illustrated <-
     if config.fetchImages
       then do
         http <- newHttp
         illustrate http directory edition
       else pure edition
+  publish config directory illustrated
+
+-- | 出版：写出 edition.json，再输出 Markdown 与 Typst 报纸。配图已经由流水线配好。
+publish :: Config -> FilePath -> Edition -> IO ()
+publish config directory illustrated = do
   writeJson (directory </> "edition.json") illustrated
   finishedAt <- getCurrentTime
   let stamp = "出版时间：" <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M" (utcToLocalTime (hoursToTimeZone 8) finishedAt)) <> "（东八区）。"

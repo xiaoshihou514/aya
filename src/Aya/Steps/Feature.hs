@@ -122,7 +122,7 @@ systemPrompt env =
          , "2. 检索公开信息，最多 " <> tshow cfg.searchBudget <> " 次：" <> T.intercalate "；" engineNotes <> "。检索词可以用中文、英文、日文、韩文等，查各方的报道、近几个月的进展、背景与基本数据。"
          , "3. 用 read_page 细读最有价值的网页，最多 " <> tshow cfg.readBudget <> " 次，可以一次同时读几篇。数字、日期、引语都要出自读过的材料，不能编造；拿不准的事实不写。"
          , "4. 结构：主题是实题，一般不超过 20 个字，可以配引题、副题；提要 100 到 160 字，概括议题与核心判断；正文分 4 到 6 节，每节有小标题，依次交代新闻由头、来龙去脉、各方立场与利益、影响与分析、前景；大事记 5 到 10 条，按时间先后，日期写成“2025年4月”“12月10日”一类。"
-         , "5. 写法：深度报道是解释性报道，用事实与数据说话。关键事实交代原始来源（媒体或机构），不写“本期稿件”“本报稿件援引”，同一来源只交代一次；外国媒体与机构用通行的中文名；区分事实与判断，分析要有依据；平衡呈现各方立场，不替任何一方辩护。正文（不含大事记）" <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字。"
+         , "5. 写法：深度报道是解释性报道，用事实与数据说话。关键事实交代原始来源（媒体或机构），不写“本期稿件”“本报稿件援引”，同一来源只交代一次；外国媒体与机构用通行的中文名；区分事实与判断，分析要有依据；平衡呈现各方立场，不替任何一方辩护。正文与提要（不含大事记）共 " <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 个汉字，标点与数字不计。"
          , "6. sources 列出实际用到的材料，地址必须来自检索结果或读过的网页，note 写这份材料提供了什么；related 列出本期相关稿件的编号。"
          , "7. 最后调用一次 submit_feature 交稿。"
          , ""
@@ -276,11 +276,10 @@ submitTool env edition research slot =
           problems =
             [ "来源地址没有出现在检索结果或读过的网页里：" <> x.url | x <- draft.sources, not (isJust (lookupSource x.url)) ]
               <> [ "本期没有这个稿件编号：" <> r | r <- draft.related, not (Map.member r known) ]
-              <> [ "正文与提要共 " <> tshow chars <> " 字，要求 " <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字" | chars < cfg.minChars || chars > cfg.maxChars * 6 `div` 5 ]
+              <> [ "正文与提要共 " <> tshow chars <> " 字，要求 " <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字" | chars < cfg.minChars * 4 `div` 5 || chars > cfg.maxChars * 6 `div` 5 ]
               <> [ "正文至少分 3 节" | length draft.chapters < 3 ]
               <> [ "至少列出 3 份材料" | length draft.sources < 3 ]
               <> [ "主题有 " <> tshow (T.length draft.headline) <> " 个字，太长" | T.length draft.headline > 30 ]
-              <> concat [map (("“" <> c.heading <> "”一节：") <>) (wordingProblems (T.intercalate "。" c.paragraphs)) | c <- draft.chapters]
           feature =
             Feature
               { board = cfg.board
@@ -301,6 +300,7 @@ submitTool env edition research slot =
               , byline = cfg.byline
               , image = Nothing
               }
+      -- 措辞问题不退回：重写一篇长稿要两三分钟，交给之后的语言编辑去改。
       case problems of
         [] -> do
           writeIORef slot (Just feature)
