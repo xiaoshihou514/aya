@@ -12,7 +12,7 @@
 4. **生成基础信息**：程序按稿件编号和条目编号填入媒体名、原标题和链接（模型不经手链接），得到一期的基础信息 `Edition`（`src/Aya/Edition.hs`）：各版稿件、评论、深度报道与本期说明，写进 `edition.base.json`。之后的各步只读写它。
 5. **流水线**：`[pipeline] steps` 决定启用哪些步骤，默认三步全开：
    - `feature` **深度报道**：从当期稿件里选一个有持续性、有结构性原因的议题（也可以在配置里指定），用 `search_items`（当日条目）、`search_news`（必应新闻）、`search_wikipedia`（维基百科）检索公开信息，用 `read_page` 细读，写成两三千字的解释性报道：提要、分节正文、大事记、参考材料，单独占一版。来源地址必须出现过在检索结果或读过的网页里；`[policy] exclude_domains` 里的网站直接从结果中去掉。
-   - `ideology` **编辑部理念**：按 `[ideology]` 写的办报理念、编辑原则、优先议题与禁忌审读整期报纸：必要时重排要闻版、改选头条，给几篇稿件加编者按，撰写署名评论“东亚时评”。理念只决定取舍、排序与评论的立场，消息本身仍然客观陈述。
+   - `ideology` **编辑部理念**：按 `[ideology]` 写的办报理念、编辑原则、优先议题与禁忌审读整期报纸：必要时重排要闻版、改选头条，给几篇稿件加编者按，撰写署名评论“东亚时评”：一事一论，动笔前检索公开资料查背景，论点要具体可争辩，含车轱辘话的退回重写。理念只决定取舍、排序与评论的立场，消息本身仍然客观陈述。
    - `copyedit` **语言编辑**：先做固定替换（`replace`，例如“北韩”改“朝鲜”）与标点规范，再由模型逐版通读，只改语言不改事实，每处改动附一句依据。程序丢弃篇幅大改、引入措辞问题的改动。
    每一步写出 `edition.<步骤>.json` 与记录 `step.<步骤>.json`，并在“本期说明”里记一句。
 6. **出版**：写出最终的 `edition.json`，输出 Markdown 版 `report.md`，再用 Typst 模板排出报纸版式的 `report.pdf`。
@@ -122,7 +122,7 @@ cabal run aya -- render $D                                # 用 edition.json 重
 | `[history]` | 避免雷同：`lookback_days`（参考前几天）、`drop_seen_items`（去掉前几期采集过的条目）、`similarity`（疑似旧闻的字面重合度阈值） |
 | `[pipeline] steps` | 启用的步骤：`feature`、`ideology`、`copyedit` |
 | `[feature]` | 深度报道：`topic`（指定议题，不写时自选）、`candidates`、`board`、`page`（排在第几版）、`byline`、`min_chars`、`max_chars`、`engines`（`items`、`news`、`wikipedia`）、`wikipedia_langs`、`news_market`、`search_budget`、`read_budget`、`model` |
-| `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`、`column`、`byline`、`min_chars`、`max_chars`、`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`model` |
+| `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`、`column`、`byline`、`min_chars`、`max_chars`、`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`search_budget`、`read_budget`（写评论前查背景）、`cliches`（不许出现的车轱辘话，出现就退回）、`model` |
 | `[copyedit]` | 语言编辑：`rules`（改稿要求）、`replace`（固定替换）、`concurrency`、`model` |
 | `style_file`、`template_file` | 写作规范与 Typst 模板 |
 

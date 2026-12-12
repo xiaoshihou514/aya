@@ -13,7 +13,9 @@ import Aya.Types (Board (..))
 import Aya.Edition
 import Aya.History (pastHeadlines, pastOpinions)
 import Aya.Runtime
+import Aya.Article (newReader)
 import Aya.Steps.Common
+import Aya.Steps.Research
 import Data.Aeson (FromJSON (..), object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.IORef
 import Data.List (partition)
@@ -49,9 +51,11 @@ runIdeology :: Env -> Edition -> IO (Edition, StepReport)
 runIdeology base edition = do
   let cfg = base.config.ideology
   env <- stepEnv base cfg.model cfg.thinkingLevel
+  reader <- newReader env.http (max 6000 env.config.articleChars)
   let attempt model = do
         slot <- newIORef Nothing
-        let tools = [viewArticleTool edition, compiled (submitTool env edition slot)]
+        research <- newResearch cfg.searchBudget cfg.readBudget
+        let tools = [viewArticleTool edition] <> researchTools env reader research <> [compiled (submitTool env edition slot)]
         runAgent env Limits{turns = cfg.maxTurns, minutes = cfg.timeoutMinutes} "编辑部" model (systemPrompt env) tools (prompt env edition) nudge slot
   (run, problems) <- withFallback env "编辑部" attempt (\s -> chineseProblems (s.title : s.paragraphs))
   let applied = maybe edition (apply env edition) run.value
@@ -92,10 +96,15 @@ systemPrompt env =
       <> [ "· 要闻版：按本报理念与优先议题审视" <> frontBoard env.config <> "版。需要调整时，在 front 里按新的先后列出调整后" <> frontBoard env.config <> "版的全部稿件编号（" <> tshow lo <> " 到 " <> tshow hi <> " 篇），第一篇就是全报头条；可以把其他版的稿件调上来，没有列出的原有稿件退回它原来建议的版面。不需要调整时省略 front。头条仍要比较各事件对整个东亚的影响，理念决定的是同等重要时的取舍。"
          | cfg.rerankFront
          ]
-      <> [ "· 编者按：挑出最多 " <> tshow cfg.editorNotes <> " 篇与本报理念关系最密切、读者最需要提示的稿件，各写一条编者按，60 到 120 字：点明这条新闻为什么值得关注、应当怎样看，体现本报立场；不重复导语，不渲染情绪，不下没有事实依据的结论。"
+      <> [ "· 编者按：挑出最多 " <> tshow cfg.editorNotes <> " 篇与本报理念关系最密切的稿件，各写一条编者按，60 到 120 字：补一条消息里没有的关键背景，或直接说出本报的判断；不教读者怎么读（不写“阅读时应……”“应区分……”），不重复导语。"
          | cfg.editorNotes > 0
          ]
-      <> [ "· 评论：栏目“" <> cfg.column <> "”，按写作规范第八节写，" <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字，分 4 到 6 段。论点从本期新闻里来，立场与本报理念一致。引论以本期新闻为由头亮明论点，本论每段一个分论点并用本期稿件的事实论证，结论回扣论点、提出明确判断。以职业评论员的身份写作，用语庄重，不用比喻式俏皮话和口语，不用人设口吻。标题是表达论点的判断句。"
+      <> [ "· 评论：栏目“" <> cfg.column <> "”，按写作规范第八节写，" <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字。"
+         , "  1. 选题：从本期新闻里挑一件本报理念最有话可说、读者最需要一个判断的事，只评这一件，不把几条不相干的新闻拼在一起。"
+         , "  2. 查背景：动笔前用 search_news、search_wikipedia、read_page 查这件事的来龙去脉、历史先例、关键数据与各方的利益（最多检索 " <> tshow cfg.searchBudget <> " 次、细读 " <> tshow cfg.readBudget <> " 篇）。评论要给读者消息本身没有的信息和判断，只复述本期稿件的评论没有价值。"
+         , "  3. 论点：标题就是论点，必须具体、可以争辩：谁应当做什么、为什么、不这样做会怎样。“加强对话”“管控分歧”“降低误判”一类谁都会说的话不是论点。立场与本报理念一致，旗帜鲜明，不和稀泥。"
+         , "  4. 不写车轱辘话：不谈新闻应当怎样报道、读者应当怎样看；不两头堵（“既要……也要……”“不能只……”）；不层层免责（“不等于”“尚不足以断言”），拿不准的事干脆不写。交稿时程序会检查这些说法。"
+         , "  以职业评论员的身份写作，用语庄重，不用比喻式俏皮话和口语，不用人设口吻。"
          , "· 不要与前几期雷同：评论的论题与论点不重复本报前几期的评论；头条与编者按优先给前几期没有报道过的事件，前一期的头条事件除非有重大新进展，不再作头条。"
          , "· 要核实细节时用 view_article 看稿件全文。最后调用一次 submit_stance 交稿。"
          , ""
@@ -135,6 +144,10 @@ submitTool env edition slot =
               <> [ "评论有 " <> tshow chars <> " 字，要求 " <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字" | chars < cfg.minChars || chars > cfg.maxChars * 6 `div` 5 ]
               <> [ "请以职业评论员的身份写作，不用“" <> w <> "”" | w <- ["天狗", "诸位", "各位", "本记者", "射命丸", "主编"], any (w `T.isInfixOf`) everything ]
               <> map ("评论：" <>) (wordingProblems (T.intercalate "。" stance.paragraphs))
+              <> [ "有车轱辘话“" <> c <> "”，请删去或改成具体的事实与判断：" <> sentence
+                 | c <- cfg.cliches
+                 , sentence <- sentencesWith c everything
+                 ]
       case problems of
         [] -> do
           writeIORef slot (Just stance)
@@ -149,6 +162,15 @@ submitTool env edition slot =
         <> [ ("notes", S.Optional (arrayOf (objectOf [("article_id", S.Required (stringField "稿件编号")), ("text", S.Required (stringField "编者按，60 到 120 字"))]) 0 "编者按")) | cfg.editorNotes > 0]
         <> [ ("commentary", S.Required (objectOf [("title", S.Required (stringField "评论的标题，表达论点的判断句")), ("paragraphs", S.Required (arrayOf (stringField "一段") 3 "评论的各段"))]))
            ]
+
+-- | 含有某个说法的句子。
+sentencesWith :: Text -> [Text] -> [Text]
+sentencesWith phrase texts =
+  [ T.strip s
+  | t <- texts
+  , s <- T.split (`elem` ("。；！？" :: String)) t
+  , phrase `T.isInfixOf` s
+  ]
 
 -- | 把审读结果落到基础信息上。
 apply :: Env -> Edition -> Stance -> Edition

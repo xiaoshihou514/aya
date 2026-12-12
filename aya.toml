@@ -264,12 +264,19 @@ timeout_minutes = 30
 [ideology]
 column = "东亚时评"
 byline = "射命丸文"
-min_chars = 600
-max_chars = 900
+min_chars = 500
+max_chars = 800
 editor_notes = 3
 rerank_front = true
-max_turns = 4
-timeout_minutes = 15
+search_budget = 6        # 写评论前查背景：最多检索几次
+read_budget = 4          # 最多细读几个网页
+max_turns = 8
+timeout_minutes = 20
+# 评论与编者按里不许出现的车轱辘话：出现就退回重写。
+cliches = [
+  "报道必须", "负责任", "既要", "不能只", "不应被", "不等于", "尚不足以", "不足以断言", "现有材料",
+  "事实表明", "值得关注", "不容忽视", "具有重要意义", "阅读时", "加强沟通", "管控分歧", "降低误判",
+]
 statement = """
 《東亞視界》立足东亚、面向中文读者，热切地希望东亚与东南亚更加紧密地合作。我们关心的是这片土地上各国人民的安全、发展与劳动环境，而不是任何一国的得失。本报相信事实是评论的基础，强烈反对且批判阶级经济剥削、战争鼓吹、分裂东亚的政客。支持中国两岸统一、朝韩统一，反对任何煽动地区独立和分裂的报导。"""
 principles = [

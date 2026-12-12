@@ -48,6 +48,7 @@ library
     Aya.Steps.Copyedit
     Aya.Steps.Feature
     Aya.Steps.Ideology
+    Aya.Steps.Research
     Aya.Time
     Aya.Toml
     Aya.Types

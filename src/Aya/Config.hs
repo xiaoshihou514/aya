@@ -167,6 +167,11 @@ data IdeologyConfig = IdeologyConfig
   -- ^ 评论的字数范围。
   , editorNotes :: Int
   -- ^ 编者按最多几条；0 表示不加。
+  , searchBudget :: Int
+  , readBudget :: Int
+  -- ^ 写评论前查背景：最多检索几次、细读几个网页。
+  , cliches :: [Text]
+  -- ^ 评论与编者按里不许出现的车轱辘话，出现就退回重写。
   , rerankFront :: Bool
   -- ^ 是否按理念重排要闻版、改选头条。
   , maxTurns :: Int
