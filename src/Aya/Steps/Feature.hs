@@ -1,14 +1,14 @@
 {- | 深度报道：选一个有深度的议题，检索公开信息，写成一篇解释性的长稿，单独占一版。
 
 议题可以在配置里指定；不指定时由深度报道记者从当期稿件里选。检索的来源有当日采集的条目、
-必应新闻与维基百科，细读网页有次数上限；配置里排除的网站（外宣、流亡媒体等）直接从结果里去掉。
+必应新闻与维基百科，细读网页有次数上限；内容禁区里不采信的网站（@[policy] exclude_domains@）直接从结果里去掉。
 交稿时，来源地址必须出现过在检索结果或读过的网页里，程序据此填入媒体名与原标题，模型不能凭空给链接。
 -}
 module Aya.Steps.Feature (runFeature) where
 
 import Aya.Article (newReader, readArticle)
 import Aya.Collect (Collection (..))
-import Aya.Config (Config (..), FeatureConfig (..))
+import Aya.Config (Config (..), FeatureConfig (..), PolicyConfig (..))
 import Aya.Edition
 import Aya.History (pastFeatures)
 import Aya.Runtime
@@ -160,7 +160,7 @@ spend counter what = do
   pure if left <= 0 then Just (LT.errorToolResult (what <> "次数已经用完。请根据已有材料写稿并交稿。")) else Nothing
 
 excluded :: Env -> Text -> Bool
-excluded env address = any blocked env.config.feature.excludeDomains
+excluded env address = any blocked env.config.policy.excludeDomains
  where
   host = hostOf address
   blocked pattern

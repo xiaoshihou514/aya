@@ -81,12 +81,14 @@ instance FromJSON Config where
   parseJSON = genericParseJSON configOptions
 
 {- | 内容禁区：@rules@ 逐条写进所有编辑（分区编辑、主编、深度报道、编辑部、语言编辑）的提示词；
-@exclude_sources@ 里的源不采集；标题或摘要含 @exclude_keywords@ 的条目在采集时直接丢弃。
+标题或摘要含 @exclude_keywords@ 的条目在采集时直接丢弃；@exclude_domains@ 是检索公开信息时不采信的网站。
+采集哪些新闻源只由 @sources.json@ 决定，不用的源直接从那里删掉。
 -}
 data PolicyConfig = PolicyConfig
   { rules :: [Text]
-  , excludeSources :: [Text]
   , excludeKeywords :: [Text]
+  , excludeDomains :: [Text]
+  -- ^ 带斜杠的按地址前缀匹配，否则按域名（含子域名）匹配。
   }
   deriving stock (Show, Generic)
 
@@ -201,8 +203,6 @@ data FeatureConfig = FeatureConfig
   -- ^ 最多检索几次。
   , readBudget :: Int
   -- ^ 最多细读几个网页。
-  , excludeDomains :: [Text]
-  -- ^ 不采用的网站（外宣与流亡媒体等），检索结果里直接去掉。
   , maxTurns :: Int
   , timeoutMinutes :: Int
   }

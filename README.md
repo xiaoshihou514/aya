@@ -11,7 +11,7 @@
 3. **主编按版面编排**：射命丸文按 `[[boards]]` 里各版的分工、选稿标准与篇数，把稿件编进各版（默认六版：要闻、经济民生、时政外交、经济科技、安全社会、国际视野），选定全报头条和各版头条，合并不同分区写的同一事件，最后用 `publish_edition` 交版。主编可以用 `view_story` 看稿件全文，用 `search_items` 检索全部条目补充来源，用 `read_article` 核实。
 4. **生成基础信息**：程序按稿件编号和条目编号填入媒体名、原标题和链接（模型不经手链接），得到一期的基础信息 `Edition`（`src/Aya/Edition.hs`）：各版稿件、评论、深度报道与本期说明，写进 `edition.base.json`。之后的各步只读写它。
 5. **流水线**：`[pipeline] steps` 决定启用哪些步骤，默认三步全开：
-   - `feature` **深度报道**：从当期稿件里选一个有持续性、有结构性原因的议题（也可以在配置里指定），用 `search_items`（当日条目）、`search_news`（必应新闻）、`search_wikipedia`（维基百科）检索公开信息，用 `read_page` 细读，写成两三千字的解释性报道：提要、分节正文、大事记、参考材料，单独占一版。来源地址必须出现过在检索结果或读过的网页里；`exclude_domains` 里的网站直接从结果中去掉。
+   - `feature` **深度报道**：从当期稿件里选一个有持续性、有结构性原因的议题（也可以在配置里指定），用 `search_items`（当日条目）、`search_news`（必应新闻）、`search_wikipedia`（维基百科）检索公开信息，用 `read_page` 细读，写成两三千字的解释性报道：提要、分节正文、大事记、参考材料，单独占一版。来源地址必须出现过在检索结果或读过的网页里；`[policy] exclude_domains` 里的网站直接从结果中去掉。
    - `ideology` **编辑部理念**：按 `[ideology]` 写的办报理念、编辑原则、优先议题与禁忌审读整期报纸：必要时重排要闻版、改选头条，给几篇稿件加编者按，撰写署名评论“东亚时评”。理念只决定取舍、排序与评论的立场，消息本身仍然客观陈述。
    - `copyedit` **语言编辑**：先做固定替换（`replace`，例如“北韩”改“朝鲜”）与标点规范，再由模型逐版通读，只改语言不改事实，每处改动附一句依据。程序丢弃篇幅大改、引入措辞问题的改动。
    每一步写出 `edition.<步骤>.json` 与记录 `step.<步骤>.json`，并在“本期说明”里记一句。
@@ -118,10 +118,10 @@ cabal run aya -- render $D                                # 用 edition.json 重
 | `news_value` | 分区编辑判断新闻价值的通用标准，逐条写 |
 | `[[desks]]` | 分区：`name`、`code`（稿件编号前缀）、`regions`、`ring`（`core` 或 `outer`）、`focus` |
 | `[[boards]]` | 版面，按版次排列，第一个是要闻版：`name`、`duty`（分工）、`criteria`（选稿标准，逐条写）、`min_stories`、`max_stories`、`outer`（只收外部视角的稿件） |
-| `[policy]` | 内容禁区：`rules`（逐条写进所有编辑的提示词，冲突时以此为准）、`exclude_sources`（不采集的源）、`exclude_keywords`（标题或摘要含这些词的条目采集时丢弃） |
+| `[policy]` | 内容禁区：`rules`（逐条写进所有编辑的提示词，冲突时以此为准）、`exclude_keywords`（标题或摘要含这些词的条目采集时丢弃）、`exclude_domains`（检索公开信息时不采信的网站）。采集哪些源只由 `sources.json` 决定 |
 | `[history]` | 避免雷同：`lookback_days`（参考前几天）、`drop_seen_items`（去掉前几期采集过的条目）、`similarity`（疑似旧闻的字面重合度阈值） |
 | `[pipeline] steps` | 启用的步骤：`feature`、`ideology`、`copyedit` |
-| `[feature]` | 深度报道：`topic`（指定议题，不写时自选）、`candidates`、`board`、`page`（排在第几版）、`byline`、`min_chars`、`max_chars`、`engines`（`items`、`news`、`wikipedia`）、`wikipedia_langs`、`news_market`、`search_budget`、`read_budget`、`exclude_domains`、`model` |
+| `[feature]` | 深度报道：`topic`（指定议题，不写时自选）、`candidates`、`board`、`page`（排在第几版）、`byline`、`min_chars`、`max_chars`、`engines`（`items`、`news`、`wikipedia`）、`wikipedia_langs`、`news_market`、`search_budget`、`read_budget`、`model` |
 | `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`、`column`、`byline`、`min_chars`、`max_chars`、`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`model` |
 | `[copyedit]` | 语言编辑：`rules`（改稿要求）、`replace`（固定替换）、`concurrency`、`model` |
 | `style_file`、`template_file` | 写作规范与 Typst 模板 |
