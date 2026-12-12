@@ -61,6 +61,8 @@ data Config = Config
   -- ^ 分区编辑与主编一次运行最多几轮模型请求。
   , agentTimeoutMinutes :: Int
   -- ^ 分区编辑与主编一次运行的总时限，超时算作没有提交。
+  , stallSeconds :: Int
+  -- ^ 模型这么多秒没有任何输出，就中断这次请求，接着已有的进度重试（最多两次）。
   , outerKeywords :: [Text]
   -- ^ 外围源的条目要提到其中之一才交给智能体。不区分大小写；纯拉丁字母的词按整词匹配。
   , newsValue :: [Text]

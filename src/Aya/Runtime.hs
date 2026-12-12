@@ -221,14 +221,23 @@ runAgent env limits label (name, model) system tools prompt nudge slot = do
   pulse <- newPulse
   _ <- L.subscribe agent (logEvent logger pulse)
   say logger ("开始，模型 " <> name)
-  outcome <- withAsync (heartbeat logger pulse) \_ -> try . timeout (limits.minutes * 60 * 1_000_000) $ do
-    L.prompt agent (L.TextPrompt prompt [])
+  let -- 提示一次；模型中途没有响应、被看门狗中断时，接着已有的进度再提示，最多两次。
+      ask text retries = do
+        writeIORef pulse.stalled False
+        L.prompt agent (L.TextPrompt text [])
+        wasStalled <- readIORef pulse.stalled
+        submitted <- readIORef slot
+        when (wasStalled && isNothing submitted && retries > (0 :: Int)) do
+          warn logger "接着刚才的进度重试"
+          ask "上一次请求长时间没有响应，已经中断。请接着刚才的进度继续完成任务，已经做过的检索与阅读不必重复。" (retries - 1)
+  outcome <- withAsync (heartbeat logger pulse env.config.stallSeconds (L.abort agent)) \_ -> try . timeout (limits.minutes * 60 * 1_000_000) $ do
+    ask prompt 2
     submitted <- readIORef slot
     when (isNothing submitted) do
       -- 催交只再给两轮：仍不提交就算不合格，换备用模型。轮数上限按每次提示重新计数。
       L.setTurnLimit agent (Just 2)
       warn logger "没有提交，催一次"
-      L.prompt agent (L.TextPrompt nudge [])
+      ask nudge 1
   state <- L.agentState agent
   value <- readIORef slot
   let usages = [message.usage | AI.MAssistant message <- state.messages]
@@ -249,15 +258,21 @@ runAgent env limits label (name, model) system tools prompt nudge slot = do
       , failure = problem
       }
 
--- | 心跳用的状态：上次写日志的时刻、此后收到的流式片段数、当前是第几轮。
+-- | 心跳与看门狗用的状态。
 data Pulse = Pulse
   { lastLine :: IORef UTCTime
+  -- ^ 上次写日志的时刻。
   , chunks :: IORef Int
+  -- ^ 上次心跳以来收到的流式片段数。
   , turn :: IORef Int
+  , waitingSince :: IORef (Maybe UTCTime)
+  -- ^ 正在等模型输出时，从什么时候起没有收到任何片段；不在等模型（执行工具、两轮之间）时为空。
+  , stalled :: IORef Bool
+  -- ^ 这次提示是否被看门狗中断过。
   }
 
 newPulse :: IO Pulse
-newPulse = Pulse <$> (newIORef =<< getCurrentTime) <*> newIORef 0 <*> newIORef 0
+newPulse = Pulse <$> (newIORef =<< getCurrentTime) <*> newIORef 0 <*> newIORef 0 <*> newIORef Nothing <*> newIORef False
 
 -- | 写一行，并记下时刻。
 logLine :: Log -> Pulse -> (Log -> Text -> IO ()) -> Text -> IO ()
@@ -265,30 +280,45 @@ logLine logger pulse level line = do
   level logger line
   writeIORef pulse.lastLine =<< getCurrentTime
 
-{- | 心跳：一分钟没有新的日志时写一行，说明模型是在生成（收到了流式片段），还是没有动静
-（排队、思考或重试；陆吾没有重试的事件，只能这样间接判断）。
+{- | 心跳与看门狗。一分钟没有新的日志时写一行，说明模型是在生成（收到了流式片段），还是没有动静。
+等模型输出时连续 @stall@ 秒一个片段也没有收到，就中断这次请求（陆吾没有重试的事件，
+请求卡住时只能这样发现），由 'runAgent' 接着进度重试。
 -}
-heartbeat :: Log -> Pulse -> IO ()
-heartbeat logger pulse = forever do
+heartbeat :: Log -> Pulse -> Int -> IO () -> IO ()
+heartbeat logger pulse stall abortRun = forever do
   threadDelay 15_000_000
   now <- getCurrentTime
-  last' <- readIORef pulse.lastLine
-  let quiet = round (diffUTCTime now last') :: Int
-  when (quiet >= 60) do
-    received <- atomicModifyIORef' pulse.chunks (0,)
-    round' <- readIORef pulse.turn
-    logLine logger pulse say $
-      "第 " <> tshow round' <> " 轮："
-        <> if received > 0
-          then "模型正在生成，过去 " <> tshow quiet <> " 秒收到 " <> tshow received <> " 段流式输出"
-          else "已经 " <> tshow quiet <> " 秒没有收到模型的输出（可能在排队、思考或重试）"
+  waiting <- readIORef pulse.waitingSince
+  case waiting of
+    Just since | stall > 0, round (diffUTCTime now since) >= stall -> do
+      writeIORef pulse.waitingSince Nothing
+      writeIORef pulse.stalled True
+      logLine logger pulse warn ("模型 " <> tshow (round (diffUTCTime now since) :: Int) <> " 秒没有任何输出，中断这次请求")
+      abortRun
+    _ -> do
+      last' <- readIORef pulse.lastLine
+      let quiet = round (diffUTCTime now last') :: Int
+      when (quiet >= 60) do
+        received <- atomicModifyIORef' pulse.chunks (0,)
+        round' <- readIORef pulse.turn
+        logLine logger pulse say $
+          "第 " <> tshow round' <> " 轮："
+            <> if received > 0
+              then "模型正在生成，过去 " <> tshow quiet <> " 秒收到 " <> tshow received <> " 段流式输出"
+              else "已经 " <> tshow quiet <> " 秒没有收到模型的输出（可能在排队、思考或重试）"
 
 logEvent :: Log -> Pulse -> L.AgentListener Void
 logEvent logger pulse event _ = case event of
   L.TurnStart -> do
     n <- atomicModifyIORef' pulse.turn (\k -> (k + 1, k + 1))
+    writeIORef pulse.waitingSince . Just =<< getCurrentTime
     logLine logger pulse say ("第 " <> tshow n <> " 轮：请求模型")
-  L.MessageUpdate{} -> atomicModifyIORef' pulse.chunks (\k -> (k + 1, ()))
+  L.MessageUpdate{} -> do
+    atomicModifyIORef' pulse.chunks (\k -> (k + 1, ()))
+    -- 收到片段：重新计时。
+    now <- getCurrentTime
+    modifyIORef' pulse.waitingSince (fmap (const now))
+  L.MessageEnd (AI.MAssistant _) -> writeIORef pulse.waitingSince Nothing
   L.ToolExecutionStart _ tool arguments -> logLine logger pulse say ("调用 " <> tool <> "（" <> describeArguments arguments <> "）")
   L.ToolExecutionEnd _ tool result isError _
     | isError -> logLine logger pulse warn (tool <> " 出错：" <> T.take 300 (AI.contentText " " result.content))

@@ -52,6 +52,7 @@
 - 规范用语按新华社《新闻信息报道中的禁用词和慎用词》2016 年修订版（[全文](https://finance.sina.cn/2024-05-15/detail-inavhvsp3247824.d.html)）；
 - 引述动词参照新华网、人民日报、央视等 76 篇当日稿件的实际用法：消息来源只交代一次，间接引语用“表示”“指出”“介绍”，不用“说”和“报道说”；
 - 评论按新闻评论教材的论点、论据、论证与引论、本论、结论结构写（[新闻评论教程](https://cxstar.com/Book/Detail?packageruid=25f8e7ac012727XXXX&ruid=30cd747f000099XXXX)），以本报评论员的身份写作，不用人设口吻。
+- 编者按依附于报道、代表编辑部表态，讲究“精、活、度”：省去由头与论据，直接分析、评判、表态，点到为止（[说说“编者按”的写作](http://ck.xwpx.com/2015/0714/article_538.html)）；不说空话、废话，可有可无、一般化的按语不写（[应用文写作·按语的写作](https://mooc1.chaoxing.com/mooc-ans/ztnodedetailcontroller/visitnodedetail?courseId=200090615&knowledgeId=104210755)）；整体文风按中宣部《关于切实改进文风的意见》，提倡短、实、新，反对假、长、空，要言不烦、意尽言止（[人民网](http://cpc.people.com.cn/n/2012/1228/c87228-20038866.html)）。
 
 ## 版式与配图
 
