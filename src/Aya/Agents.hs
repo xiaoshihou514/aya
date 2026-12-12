@@ -14,10 +14,12 @@ module Aya.Agents (
   EditorReport (..),
   runDesks,
   runEditor,
+  stale,
 ) where
 
 import Aya.Collect (Collection (..))
 import Aya.Config (Config (..), frontBoard)
+import Aya.History
 import Aya.Json (fieldOptions)
 import Aya.Runtime
 import Aya.Types
@@ -28,7 +30,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), genericParseJSON, gen
 import Data.IORef
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -60,6 +62,17 @@ boardLines :: Bool -> Board -> [Text]
 boardLines withCounts b =
   ("- " <> b.name <> "：" <> b.duty <> (if withCounts then "（" <> tshow b.minStories <> " 到 " <> tshow b.maxStories <> " 篇）" else ""))
     : ["  · " <> c | c <- b.criteria]
+
+-- | 疑似旧闻：与前几期的稿件字面上很像，又没有写明续报的新进展。
+stale :: History -> Filed -> Bool
+stale history f = isNothing f.story.followUp && isJust (resemble history f.story.headline f.story.lead)
+
+-- | 稿件的旧闻标记，写给主编看。
+freshness :: History -> Story -> Text
+freshness history s = case (s.followUp, resemble history s.headline s.lead) of
+  (Just new, _) -> "〔续报：" <> new <> "〕"
+  (Nothing, Just (day, old)) -> "〔疑似旧闻：" <> shortDate day <> "《" <> old <> "》〕"
+  _ -> ""
 
 --------------------------------------------------------------------------------
 -- 运行结果
@@ -170,6 +183,9 @@ deskSystemPrompt env desk =
          , "7. 措辞按写作规范第四节与第七节：消息来源只交代一次，间接引语用“表示”“指出”等，不用“说”，不写“报道说”“消息说”，不用口语。交稿时程序会检查这些措辞，不合格的句子会被退回。"
          , "8. 最后调用一次 submit_stories，交 6 到 15 篇稿件，按重要性从高到低排列。"
          ]
+      <> [ "9. 不要与前几期雷同：标题列表之后附有本报前几期已经登过的稿件。同一事件没有实质性新进展的，不写；有新进展的写成续报：标题与导语突出新进展，旧的事实只在背景里一句带过，follow_up 用一句话写明新进展，importance 按新进展本身打分。宁可多写前几期没有报道过的事件。"
+         | not (null env.history.past)
+         ]
       <> outerRules
       <> ["", env.style]
  where
@@ -191,6 +207,13 @@ deskPrompt env desk items =
     , ""
     ]
       <> map headlineLine items
+      <> pastSection env
+
+-- | 前几期已经登过的稿件，附在提示词末尾。
+pastSection :: Env -> [Text]
+pastSection env = case pastHeadlines env.history of
+  [] -> []
+  lines' -> ["", "## 本报前几期已经登过的稿件（格式：日期｜版面｜角色｜主题｜导语）"] <> lines'
 
 --------------------------------------------------------------------------------
 -- 主编
@@ -201,7 +224,7 @@ runEditor :: Env -> [DeskReport] -> IO EditorReport
 runEditor env reports = do
   let filed = concatMap (.stories) reports
       filedMap = Map.fromList [(f.storyId, f) | f <- filed]
-      important = length [() | f <- filed, f.story.importance >= 3]
+      important = length [() | f <- filed, f.story.importance >= 3, not (stale env.history f)]
       check layout =
         [ "只编排了 " <> tshow placed <> " 篇，重要性 3 以上的稿件有 " <> tshow important <> " 篇"
         | let placed = sum [length p.stories | p <- layout.pages]
@@ -215,7 +238,7 @@ runEditor env reports = do
               [ compiled (viewStoryTool filedMap)
               , compiled (searchTool env)
               , compiled (readTool env budget)
-              , compiled (publishTool env.config (Map.keysSet env.itemsById) filedMap slot)
+              , compiled (publishTool env.config (stale env.history) (Map.keysSet env.itemsById) filedMap slot)
               ]
         runAgent env (agentLimits env) "主编" model (editorSystemPrompt env) tools (editorPrompt env reports) publishNudge slot
   (run, problems) <- withFallback env "主编" attempt check
@@ -248,7 +271,8 @@ editorSystemPrompt env =
          , "5. 重要性在 4 以上的稿件必须全部用上（可以合并）；重要性 3 以上的至少用七成；其余视版面安排为简讯或舍弃。"
          , "6. 标题、电头、导语、主体不合规范时可以改写，给出改写后的字段；不改的字段省略。要看稿件全文用 view_story。合并改写的稿件同样遵守措辞要求。"
          , "7. 需要补充其他媒体（包括没有进入分区的外国媒体）的报道时，用 search_items 查找，放进 extra_sources；必要时用 read_article 核实，最多 " <> tshow env.config.editorReadBudget <> " 次。"
-         , "8. 评论、编者按与深度报道由编辑部另行负责，你只管编排。最后调用一次 publish_edition 交版。"
+         , "8. 不要与前几期雷同：提示词末尾附有本报前几期已经登过的稿件。标有〔疑似旧闻〕的稿件，看全文确认有实质性新进展才用，否则舍弃；标有〔续报〕的稿件可以用，标题与导语要突出新进展。全报头条和各版头条优先用前几期没有报道过的事件；前一期的头条事件，除非有重大新进展，不再作头条。"
+         , "9. 评论、编者按与深度报道由编辑部另行负责，你只管编排。最后调用一次 publish_edition 交版。"
          , ""
          , env.style
          ]
@@ -265,9 +289,10 @@ editorPrompt env reports =
     [ "今天是 " <> editionDate env.collection.editionDay <> "（东八区）。"
     , "各分区共交来 " <> tshow (length filed) <> " 篇稿件，其中重要性 4 以上 " <> tshow (count 4) <> " 篇，3 以上 " <> tshow (count 3) <> " 篇。"
     , "按建议版面统计：" <> T.intercalate "，" [name <> " " <> tshow n <> " 篇" | (name, n) <- Map.toList byBoard] <> "。"
-    , "稿件格式为：[稿件编号] 重要性｜建议版面｜体裁｜地区｜主题｜导语｜来源"
+    , "稿件格式为：[稿件编号] 重要性｜建议版面｜体裁｜地区｜主题｜导语｜来源，末尾可能有〔续报〕或〔疑似旧闻〕的标记"
     ]
       <> concatMap section grouped
+      <> pastSection env
  where
   filed = concatMap (.stories) reports
   count least = length [() | f <- filed, f.story.importance >= least]
@@ -278,6 +303,7 @@ editorPrompt env reports =
     let s = f.story
      in "[" <> f.storyId <> "] " <> tshow s.importance <> "｜" <> s.board <> "｜" <> s.kind <> "｜" <> s.region <> "｜" <> s.headline <> "｜" <> T.take 120 s.lead <> "｜"
           <> T.intercalate "、" [maybe ref.itemId (.sourceName) (Map.lookup ref.itemId env.itemsById) | ref <- s.sources]
+          <> freshness env.history s
 
 --------------------------------------------------------------------------------
 -- 工具
@@ -305,6 +331,7 @@ storySchema allowedBoards =
     , ("region", S.Required (stringField "涉及的国家或地区"))
     , ("importance", S.Required (intField "重要性，1 到 5" 1 5))
     , ("sources", S.Required (arrayOf sourceRefSchema 1 "报道这一事件的条目"))
+    , ("follow_up", S.Optional (stringField "续报才写：相对本报前几期报道的新进展，一句话"))
     ]
 
 newtype StoryParams = StoryParams Text
@@ -372,14 +399,14 @@ storyProblems known names (index, s) =
   at = "第 " <> tshow index <> " 篇（" <> s.headline <> "）："
 
 -- | 主编交版。
-publishTool :: Config -> Set.Set Text -> Map.Map Text Filed -> IORef (Maybe Layout) -> LT.AgentTool Layout
-publishTool config items filedMap slot =
+publishTool :: Config -> (Filed -> Bool) -> Set.Set Text -> Map.Map Text Filed -> IORef (Maybe Layout) -> LT.AgentTool Layout
+publishTool config isStale items filedMap slot =
   L.agentTool
     "publish_edition"
     "提交整期编排。只调用一次；没有通过检查时会返回问题清单，改正后重新提交。"
     (L.jsonParams layoutSchema)
     \_ submitted _ _ -> do
-      let (layout, fixes) = normalizeLayout config filedMap submitted{commentaryTitle = Nothing, commentary = Nothing}
+      let (layout, fixes) = normalizeLayout config isStale filedMap submitted{commentaryTitle = Nothing, commentary = Nothing}
       case layoutProblems config items filedMap layout of
         [] -> do
           writeIORef slot (Just layout)
@@ -440,10 +467,12 @@ layoutProblems config items filedMap layout =
 * 重要性 4 以上却没有安排的稿件，补进它建议的版面；
 * 重要性 3 以上的稿件用了不到七成时，按重要性补成简讯。
 
+疑似旧闻不在自动补稿之列，也不计入七成的基数。
+
 合并稿件没有写出合并后的正文时，排版直接用第一篇引用稿件的正文，并合并全部来源。
 -}
-normalizeLayout :: Config -> Map.Map Text Filed -> Layout -> (Layout, [Text])
-normalizeLayout config filedMap layout =
+normalizeLayout :: Config -> (Filed -> Bool) -> Map.Map Text Filed -> Layout -> (Layout, [Text])
+normalizeLayout config isStale filedMap layout =
   (layout{pages = appended}, map ("去掉重复安排的稿件 " <>) duplicates <> demotions <> map describe additions)
  where
   (deduped, duplicates) = dedupePages Set.empty layout.pages
@@ -465,8 +494,8 @@ normalizeLayout config filedMap layout =
     , any ((== "头条") . (.role)) (drop 1 page.stories)
     ]
   placed = Set.fromList (concatMap (.refs) (concatMap (.stories) deduped))
-  unplaced = sortOn (\f -> Down f.story.importance) [f | f <- Map.elems filedMap, not (Set.member f.storyId placed)]
-  important = [f | f <- Map.elems filedMap, f.story.importance >= 3]
+  unplaced = sortOn (\f -> Down f.story.importance) [f | f <- Map.elems filedMap, not (Set.member f.storyId placed), not (isStale f)]
+  important = [f | f <- Map.elems filedMap, f.story.importance >= 3, not (isStale f)]
   required = (length important * 7 + 9) `div` 10
   usedImportant = length [() | f <- important, Set.member f.storyId placed]
   mustAdd = [f | f <- unplaced, f.story.importance >= 4]

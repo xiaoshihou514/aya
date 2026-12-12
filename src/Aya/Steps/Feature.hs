@@ -10,6 +10,7 @@ import Aya.Article (newReader, readArticle)
 import Aya.Collect (Collection (..))
 import Aya.Config (Config (..), FeatureConfig (..))
 import Aya.Edition
+import Aya.History (pastFeatures)
 import Aya.Runtime
 import Aya.Search
 import Aya.Steps.Common
@@ -116,6 +117,9 @@ systemPrompt env =
           , "· 本期稿件提供了新闻由头。"
           ]
             <> ["优先考虑这些方向：" <> T.intercalate "；" cfg.candidates <> "。" | not (null cfg.candidates)]
+            <> case pastFeatures env.history of
+              [] -> []
+              done -> ["本报前几期已经做过下列议题，不要重复，也不要换个角度再写同一议题：" <> T.intercalate "；" done <> "。"]
       <> [ ""
          , "做法："
          , "1. 先用 view_article 看相关稿件的全文，确定议题与切入角度。"

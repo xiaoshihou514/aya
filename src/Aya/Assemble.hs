@@ -20,11 +20,11 @@ import Data.Time (Day)
 --------------------------------------------------------------------------------
 
 {- | 把主编的编排解析成基础信息：按配置的版次排好版面，去掉空版，每篇编排以第一篇引用的稿件为底，
-套上主编的改写，合并全部引用稿件的来源。没有用上的稿件按建议版面放进候补简讯。
+套上主编的改写，合并全部引用稿件的来源。没有用上的稿件按建议版面放进候补简讯（疑似旧闻除外）。
 旧版主编写的评论（如果有）收作第一篇评论。
 -}
-assemble :: [Board] -> Map.Map Text Item -> [Filed] -> Layout -> Day -> [Text] -> Edition
-assemble boards items filedList layout day colophon =
+assemble :: [Board] -> (Filed -> Bool) -> Map.Map Text Item -> [Filed] -> Layout -> Day -> [Text] -> Edition
+assemble boards isStale items filedList layout day colophon =
   Edition
     { day
     , sections = numberArticles (filter nonEmpty (map toSection ordered))
@@ -52,7 +52,7 @@ assemble boards items filedList layout day colophon =
           }
   nonEmpty section = not (null section.articles)
   used = Set.fromList (concatMap (.refs) (concatMap (.stories) layout.pages))
-  unused = sortOn (\f -> Down f.story.importance) [f | f <- filedList, not (Set.member f.storyId used)]
+  unused = sortOn (\f -> Down f.story.importance) [f | f <- filedList, not (Set.member f.storyId used), not (isStale f)]
   reserveFor board
     | board == frontName = []
     | otherwise = mapMaybe (resolve filed items . asBrief) [f | f <- unused, f.story.board == board]

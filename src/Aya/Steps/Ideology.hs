@@ -11,6 +11,7 @@ module Aya.Steps.Ideology (runIdeology) where
 import Aya.Config (Config (..), IdeologyConfig (..), frontBoard)
 import Aya.Types (Board (..))
 import Aya.Edition
+import Aya.History (pastHeadlines, pastOpinions)
 import Aya.Runtime
 import Aya.Steps.Common
 import Data.Aeson (FromJSON (..), object, withObject, (.!=), (.:), (.:?), (.=))
@@ -51,7 +52,7 @@ runIdeology base edition = do
   let attempt model = do
         slot <- newIORef Nothing
         let tools = [viewArticleTool edition, compiled (submitTool env edition slot)]
-        runAgent env Limits{turns = cfg.maxTurns, minutes = cfg.timeoutMinutes} "编辑部" model (systemPrompt env) tools (prompt edition) nudge slot
+        runAgent env Limits{turns = cfg.maxTurns, minutes = cfg.timeoutMinutes} "编辑部" model (systemPrompt env) tools (prompt env edition) nudge slot
   (run, problems) <- withFallback env "编辑部" attempt (\s -> chineseProblems (s.title : s.paragraphs))
   let applied = maybe edition (apply env edition) run.value
       summary = case run.value of
@@ -95,6 +96,7 @@ systemPrompt env =
          | cfg.editorNotes > 0
          ]
       <> [ "· 评论：栏目“" <> cfg.column <> "”，按写作规范第八节写，" <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字，分 4 到 6 段。论点从本期新闻里来，立场与本报理念一致。引论以本期新闻为由头亮明论点，本论每段一个分论点并用本期稿件的事实论证，结论回扣论点、提出明确判断。以职业评论员的身份写作，用语庄重，不用比喻式俏皮话和口语，不用人设口吻。标题是表达论点的判断句。"
+         , "· 不要与前几期雷同：评论的论题与论点不重复本报前几期的评论；头条与编者按优先给前几期没有报道过的事件，前一期的头条事件除非有重大新进展，不再作头条。"
          , "· 要核实细节时用 view_article 看稿件全文。最后调用一次 submit_stance 交稿。"
          , ""
          , env.style
@@ -103,13 +105,15 @@ systemPrompt env =
   cfg = env.config.ideology
   (lo, hi) = frontRange env
 
-prompt :: Edition -> Text
-prompt edition =
+prompt :: Env -> Edition -> Text
+prompt env edition =
   T.unlines $
     [ "今天是 " <> editionDate edition.day <> "（东八区）。本期各版稿件如下，格式为：[编号] 版面｜角色｜地区｜主题｜导语"
     , ""
     ]
       <> editionOutline edition{opinions = []}
+      <> (case pastOpinions env.history of [] -> []; done -> ["", "## 本报前几期的评论"] <> done)
+      <> (case [l | l <- pastHeadlines env.history, "｜头条｜" `T.isInfixOf` l] of [] -> []; done -> ["", "## 本报前几期的头条"] <> done)
 
 submitTool :: Env -> Edition -> IORef (Maybe Stance) -> LT.AgentTool Stance
 submitTool env edition slot =

@@ -45,6 +45,7 @@ import Aya.Article (Reader, readArticle)
 import Aya.Collect (Collection (..))
 import Aya.Config (Config (..))
 import Aya.Feed (cleanText)
+import Aya.History (History)
 import Aya.Http (Http)
 import Aya.Llm (Llm (..))
 import Aya.Log (say)
@@ -86,6 +87,8 @@ data Env = Env
   , style :: Text
   -- ^ 写作规范全文。
   , http :: Http
+  , history :: History
+  -- ^ 前几期，用来避免雷同。
   }
 
 -- | 一次智能体运行的限制：最多几轮模型请求，总时限几分钟。

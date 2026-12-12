@@ -8,6 +8,7 @@
 module Aya.Config (
   Config (..),
   Pipeline (..),
+  HistoryConfig (..),
   CopyeditConfig (..),
   Replacement (..),
   IdeologyConfig (..),
@@ -66,6 +67,7 @@ data Config = Config
   , desks :: [Desk]
   , boards :: [Board]
   -- ^ 按版次排列，第一个是要闻版。
+  , history :: HistoryConfig
   , pipeline :: Pipeline
   , copyedit :: CopyeditConfig
   , ideology :: IdeologyConfig
@@ -74,6 +76,20 @@ data Config = Config
   deriving stock (Show, Generic)
 
 instance FromJSON Config where
+  parseJSON = genericParseJSON configOptions
+
+-- | 参考前几期，避免雷同。
+data HistoryConfig = HistoryConfig
+  { lookbackDays :: Int
+  -- ^ 参考前几天的报纸；0 表示不参考。
+  , dropSeenItems :: Bool
+  -- ^ 采集时去掉前几期已经采集过的条目。
+  , similarity :: Double
+  -- ^ 标题与导语的字面重合度达到它，就标为疑似旧闻（0 到 1）。
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON HistoryConfig where
   parseJSON = genericParseJSON configOptions
 
 -- | 主编交版之后依次运行的步骤：@feature@（深度报道）、@ideology@（编辑部理念）、@copyedit@（语言编辑）。

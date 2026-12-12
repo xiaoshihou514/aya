@@ -166,6 +166,8 @@ data Story = Story
   -- ^ 涉及的国家或地区。
   , importance :: Int
   , sources :: [SourceRef]
+  , followUp :: Maybe Text
+  -- ^ 续报：相对前几期报道的新进展。
   }
   deriving stock (Show, Generic)
 
@@ -184,6 +186,7 @@ instance FromJSON Story where
       <*> o .:? "region" .!= ""
       <*> o .:? "importance" .!= 3
       <*> o .: "sources"
+      <*> o .:? "follow_up"
 
 instance ToJSON Story where
   toJSON = genericToJSON snakeOptions

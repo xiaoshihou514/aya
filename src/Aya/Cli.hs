@@ -7,7 +7,9 @@ import Aya.Collect (Collection (..), SourceStat (..), collect)
 import Aya.Config
 import Aya.Assemble (assemble, fallbackLayout)
 import Aya.Edition (Edition (..))
+import Aya.History
 import Aya.Http (newHttp)
+import Aya.Log (say)
 import Aya.Images (illustrate)
 import Aya.Json (readJson, writeJson)
 import Aya.Llm
@@ -18,11 +20,13 @@ import Control.Concurrent.Async (withAsync)
 import Aya.Runtime (Env (..))
 import Aya.Types (Desk (..), Item (..), Ring (..))
 import Aya.Typst (typesetPaper)
+import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM, unless, when)
+import Data.Set qualified as Set
 import Data.IORef (newIORef)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -132,7 +136,7 @@ runCli = do
             result <- readJson (directory </> "collection.json")
             deskReports <- readJson (directory </> "desks.json")
             editorReport <- readJson (directory </> "editor.json")
-            pure (baseEdition config result deskReports editorReport)
+            pure (baseEdition config emptyHistory [] result deskReports editorReport)
       rerender config directory edition
 
 -- | 采集并写出到当天的目录。
@@ -177,8 +181,8 @@ withModels opts config =
   base = config.llm
 
 -- | 准备智能体的运行环境。
-newEnv :: Config -> Collection -> IO Env
-newEnv config result = do
+newEnv :: Config -> History -> Collection -> IO Env
+newEnv config history result = do
   llm <- newLlm config.llm
   primary <- resolveModel llm config.llm.primaryModel
   fallback <- forM config.llm.fallbackModel (resolveModel llm)
@@ -198,17 +202,62 @@ newEnv config result = do
       , primaryFailures
       , style = styleGuide
       , http
+      , history
       }
+
+{- | 读入前几期：@<output_dir>/<日期>/@ 里的 edition.json（旧的输出目录没有时，由采集结果、
+分区稿件与主编编排生成）与 collection.json。读不了的跳过。
+-}
+loadHistory :: Config -> Day -> IO History
+loadHistory config today = do
+  found <- forM [1 .. config.history.lookbackDays] \n -> do
+    let day = addDays (negate (fromIntegral n)) today
+        directory = config.outputDir </> formatTime defaultTimeLocale "%Y-%m-%d" day
+    outcome <- try (loadPast directory)
+    case outcome of
+      Left (problem :: SomeException) -> do
+        say ("前几期：跳过 " <> T.pack directory <> "（" <> T.take 120 (T.pack (displayException problem)) <> "）")
+        pure Nothing
+      Right Nothing -> pure Nothing
+      Right (Just (edition, urls)) -> pure (Just (Past{day, edition}, urls))
+  let pasts = catMaybes found
+  unless (null pasts) (say ("前几期：参考 " <> T.intercalate "、" [shortDate p.day | (p, _) <- pasts]))
+  pure History{past = map fst pasts, seenUrls = Set.unions (map snd pasts), threshold = config.history.similarity}
+ where
+  loadPast directory = do
+    let file name = directory </> name
+    hasEdition <- doesFileExist (file "edition.json")
+    hasCollection <- doesFileExist (file "collection.json")
+    hasParts <- and <$> mapM (doesFileExist . file) ["desks.json", "editor.json"]
+    collection <- if hasCollection then Just <$> readJson (file "collection.json") else pure Nothing
+    edition <-
+      if hasEdition
+        then Just <$> readJson (file "edition.json")
+        else case collection of
+          Just result | hasParts -> do
+            deskReports <- readJson (file "desks.json")
+            editorReport <- readJson (file "editor.json")
+            pure (Just (baseEdition config emptyHistory [] result deskReports editorReport))
+          _ -> pure Nothing
+    let urls = maybe Set.empty (\c -> Set.fromList (map (.url) (c.items <> c.outerRest))) collection
+    pure ((,urls) <$> edition)
 
 -- | 出一期日报：采集、分区编辑、主编、流水线、出版。
 runEdition :: Config -> RunOptions -> IO ()
 runEdition baseConfig runOpts = do
   let config = withModels runOpts.models baseConfig
-  result <- case runOpts.collectionFile of
+  collected <- case runOpts.collectionFile of
     Just path -> readJson path
     Nothing -> collectNow config
+  history <- loadHistory config collected.editionDay
+  let (result, dropped) = if config.history.dropSeenItems then dropSeen history collected else (collected, 0)
+      historyNotes =
+        [ "去重：参考前几期（" <> T.intercalate "、" [shortDate p.day | p <- history.past] <> "），去掉已经采集过的条目 " <> tshow dropped <> " 条。"
+        | not (null history.past)
+        ]
+  when (dropped > 0) (say ("去重：去掉前几期已经采集过的条目 " <> tshow dropped <> " 条"))
   summarize result
-  env <- newEnv config result
+  env <- newEnv config history result
   directory <- editionDirectory config result
   deskReports <- case runOpts.desksFile of
     Just path -> readJson path
@@ -218,7 +267,7 @@ runEdition baseConfig runOpts = do
       pure reports
   let steps = if runOpts.skipSteps then [] else if null runOpts.onlySteps then config.pipeline.steps else runOpts.onlySteps
       -- 深度报道不依赖主编的编排：按分区编辑建议的版面临时拼出一期，在主编编排的同时动笔。
-      draft = baseEdition config result deskReports noEditor
+      draft = baseEdition config history historyNotes result deskReports noEditor
       early = if "feature" `elem` steps then withAsync ((draft,) <$> runFeature env draft) . (. Just) else ($ Nothing)
   early \pending -> do
     editorReport <- case runOpts.editorFile of
@@ -227,7 +276,7 @@ runEdition baseConfig runOpts = do
         report <- runEditor env deskReports
         writeJson (directory </> "editor.json") report
         pure report
-    let base = baseEdition config result deskReports editorReport
+    let base = baseEdition config history historyNotes result deskReports editorReport
     writeJson (directory </> "edition.base.json") base
     final <- runPipeline env directory steps pending base
     publish config directory final
@@ -242,14 +291,15 @@ runSteps baseConfig directory stepOpts = do
       steps = if null stepOpts.chosenSteps then config.pipeline.steps else stepOpts.chosenSteps
   result <- readJson (directory </> "collection.json")
   start <- readJson (fromMaybe (directory </> "edition.base.json") stepOpts.input)
-  env <- newEnv config result
+  history <- loadHistory config start.day
+  env <- newEnv config history result
   final <- runPipeline env directory steps Nothing start
   publish config directory final
 
 -- | 由采集结果、分区稿件与主编编排生成基础信息。主编没有交版时按建议版面直接拼版。
-baseEdition :: Config -> Collection -> [DeskReport] -> EditorReport -> Edition
-baseEdition config result deskReports editorReport =
-  assemble config.boards itemsById filed layout result.editionDay (colophonLines result deskReports editorReport usedFallback)
+baseEdition :: Config -> History -> [Text] -> Collection -> [DeskReport] -> EditorReport -> Edition
+baseEdition config history notes result deskReports editorReport =
+  assemble config.boards (stale history) itemsById filed layout result.editionDay (colophonLines result deskReports editorReport usedFallback <> notes)
  where
   itemsById = Map.fromList [(item.itemId, item) | item <- result.items <> result.outerRest]
   filed = concatMap (.stories) deskReports

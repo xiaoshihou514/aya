@@ -34,6 +34,7 @@ library
     Aya.Config
     Aya.Edition
     Aya.Feed
+    Aya.History
     Aya.Http
     Aya.Images
     Aya.Json

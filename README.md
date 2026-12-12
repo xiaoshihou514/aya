@@ -17,6 +17,13 @@
    每一步写出 `edition.<步骤>.json` 与记录 `step.<步骤>.json`，并在“本期说明”里记一句。
 6. **出版**：写出最终的 `edition.json`，输出 Markdown 版 `report.md`，再用 Typst 模板排出报纸版式的 `report.pdf`。
 
+**避免与前几期雷同**（`[history]`）：出报时读入前两天的报纸（`out/<日期>/edition.json`，旧的输出目录由稿件与编排重新生成）。
+
+- 采集后去掉前几期已经采集过的条目（按链接），它们前几期已经交给过编辑；
+- 分区编辑和主编的提示词末尾附上前几期登过的稿件：同一事件没有实质性新进展的不写；有新进展的写成续报，标题与导语突出新进展，`follow_up` 写明新进展；
+- 程序按主题与导语开头的字面重合度（汉字两两一组）给稿件标上〔疑似旧闻〕或〔续报〕，主编据此取舍；疑似旧闻不进入自动补稿与候补简讯；前一期的头条事件除非有重大新进展，不再作头条；
+- 深度报道不重复前几期的议题，评论不重复前几期的论题。
+
 **并行**：各步改的是基础信息里互不重叠的部分，能同时做的都同时做。
 
 ```
@@ -111,7 +118,8 @@ cabal run aya -- render $D                                # 用 edition.json 重
 | `news_value` | 分区编辑判断新闻价值的通用标准，逐条写 |
 | `[[desks]]` | 分区：`name`、`code`（稿件编号前缀）、`regions`、`ring`（`core` 或 `outer`）、`focus` |
 | `[[boards]]` | 版面，按版次排列，第一个是要闻版：`name`、`duty`（分工）、`criteria`（选稿标准，逐条写）、`min_stories`、`max_stories`、`outer`（只收外部视角的稿件） |
-| `[pipeline] steps` | 流水线的步骤与顺序：`feature`、`ideology`、`copyedit` |
+| `[history]` | 避免雷同：`lookback_days`（参考前几天）、`drop_seen_items`（去掉前几期采集过的条目）、`similarity`（疑似旧闻的字面重合度阈值） |
+| `[pipeline] steps` | 启用的步骤：`feature`、`ideology`、`copyedit` |
 | `[feature]` | 深度报道：`topic`（指定议题，不写时自选）、`candidates`、`board`、`page`（排在第几版）、`byline`、`min_chars`、`max_chars`、`engines`（`items`、`news`、`wikipedia`）、`wikipedia_langs`、`news_market`、`search_budget`、`read_budget`、`exclude_domains`、`model` |
 | `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`、`column`、`byline`、`min_chars`、`max_chars`、`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`model` |
 | `[copyedit]` | 语言编辑：`rules`（改稿要求）、`replace`（固定替换）、`concurrency`、`model` |
