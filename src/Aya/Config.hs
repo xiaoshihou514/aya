@@ -9,6 +9,7 @@ module Aya.Config (
   Config (..),
   Pipeline (..),
   HistoryConfig (..),
+  PolicyConfig (..),
   CopyeditConfig (..),
   Replacement (..),
   IdeologyConfig (..),
@@ -67,6 +68,7 @@ data Config = Config
   , desks :: [Desk]
   , boards :: [Board]
   -- ^ 按版次排列，第一个是要闻版。
+  , policy :: PolicyConfig
   , history :: HistoryConfig
   , pipeline :: Pipeline
   , copyedit :: CopyeditConfig
@@ -76,6 +78,19 @@ data Config = Config
   deriving stock (Show, Generic)
 
 instance FromJSON Config where
+  parseJSON = genericParseJSON configOptions
+
+{- | 内容禁区：@rules@ 逐条写进所有编辑（分区编辑、主编、深度报道、编辑部、语言编辑）的提示词；
+@exclude_sources@ 里的源不采集；标题或摘要含 @exclude_keywords@ 的条目在采集时直接丢弃。
+-}
+data PolicyConfig = PolicyConfig
+  { rules :: [Text]
+  , excludeSources :: [Text]
+  , excludeKeywords :: [Text]
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON PolicyConfig where
   parseJSON = genericParseJSON configOptions
 
 -- | 参考前几期，避免雷同。

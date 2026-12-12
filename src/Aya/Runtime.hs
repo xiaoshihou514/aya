@@ -37,13 +37,14 @@ module Aya.Runtime (
   hanCount,
 
   -- * 辅助
+  policyLines,
   editionDate,
   tshow,
 ) where
 
 import Aya.Article (Reader, readArticle)
 import Aya.Collect (Collection (..))
-import Aya.Config (Config (..))
+import Aya.Config (Config (..), PolicyConfig (..))
 import Aya.Feed (cleanText)
 import Aya.History (History)
 import Aya.Http (Http)
@@ -447,6 +448,12 @@ chineseProblems texts
 -- | 汉字个数，用作中文稿件的字数。
 hanCount :: Text -> Int
 hanCount = T.length . T.filter (\c -> ord c >= 0x4E00 && ord c <= 0x9FFF)
+
+-- | 内容禁区，放在各编辑的系统提示词里、写作规范之前。
+policyLines :: Config -> [Text]
+policyLines config = case config.policy.rules of
+  [] -> []
+  rules -> ["", "本报的内容禁区（所有稿件、评论与改稿都必须遵守，与其他要求冲突时以此为准）："] <> ["· " <> r | r <- rules]
 
 editionDate :: Day -> Text
 editionDate = T.pack . formatTime defaultTimeLocale "%Y 年 %-m 月 %-d 日"

@@ -187,6 +187,7 @@ deskSystemPrompt env desk =
          | not (null env.history.past)
          ]
       <> outerRules
+      <> policyLines env.config
       <> ["", env.style]
  where
   outerRules = case desk.ring of
@@ -274,8 +275,9 @@ editorSystemPrompt env =
          , "8. 不要与前几期雷同：提示词末尾附有本报前几期已经登过的稿件。标有〔疑似旧闻〕的稿件，看全文确认有实质性新进展才用，否则舍弃；标有〔续报〕的稿件可以用，标题与导语要突出新进展。全报头条和各版头条优先用前几期没有报道过的事件；前一期的头条事件，除非有重大新进展，不再作头条。"
          , "9. 评论、编者按与深度报道由编辑部另行负责，你只管编排。最后调用一次 publish_edition 交版。"
          , ""
-         , env.style
          ]
+      <> policyLines env.config
+      <> [env.style]
  where
   front = frontBoard env.config
   outerBoards = [b.name | b <- env.config.boards, b.outer]

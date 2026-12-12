@@ -173,8 +173,9 @@ systemPrompt env =
          , "4. 标题（headline、kicker、subheadline）要准确、简练，主题必须是实题；导语要开门见山。"
          , "5. 最后调用一次 submit_edits；没有要改的就提交空列表。"
          , ""
-         , env.style
          ]
+      <> policyLines env.config
+      <> [env.style]
 
 prompt :: Batch -> Text
 prompt (Batch name items) =

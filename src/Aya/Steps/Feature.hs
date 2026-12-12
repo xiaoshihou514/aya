@@ -130,8 +130,9 @@ systemPrompt env =
          , "6. sources 列出实际用到的材料，地址必须来自检索结果或读过的网页，note 写这份材料提供了什么；related 列出本期相关稿件的编号。"
          , "7. 最后调用一次 submit_feature 交稿。"
          , ""
-         , env.style
          ]
+      <> policyLines env.config
+      <> [env.style]
  where
   cfg = env.config.feature
   engineNotes =

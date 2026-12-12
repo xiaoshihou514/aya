@@ -118,6 +118,7 @@ cabal run aya -- render $D                                # 用 edition.json 重
 | `news_value` | 分区编辑判断新闻价值的通用标准，逐条写 |
 | `[[desks]]` | 分区：`name`、`code`（稿件编号前缀）、`regions`、`ring`（`core` 或 `outer`）、`focus` |
 | `[[boards]]` | 版面，按版次排列，第一个是要闻版：`name`、`duty`（分工）、`criteria`（选稿标准，逐条写）、`min_stories`、`max_stories`、`outer`（只收外部视角的稿件） |
+| `[policy]` | 内容禁区：`rules`（逐条写进所有编辑的提示词，冲突时以此为准）、`exclude_sources`（不采集的源）、`exclude_keywords`（标题或摘要含这些词的条目采集时丢弃） |
 | `[history]` | 避免雷同：`lookback_days`（参考前几天）、`drop_seen_items`（去掉前几期采集过的条目）、`similarity`（疑似旧闻的字面重合度阈值） |
 | `[pipeline] steps` | 启用的步骤：`feature`、`ideology`、`copyedit` |
 | `[feature]` | 深度报道：`topic`（指定议题，不写时自选）、`candidates`、`board`、`page`（排在第几版）、`byline`、`min_chars`、`max_chars`、`engines`（`items`、`news`、`wikipedia`）、`wikipedia_langs`、`news_market`、`search_budget`、`read_budget`、`exclude_domains`、`model` |

@@ -99,8 +99,9 @@ systemPrompt env =
          , "· 不要与前几期雷同：评论的论题与论点不重复本报前几期的评论；头条与编者按优先给前几期没有报道过的事件，前一期的头条事件除非有重大新进展，不再作头条。"
          , "· 要核实细节时用 view_article 看稿件全文。最后调用一次 submit_stance 交稿。"
          , ""
-         , env.style
          ]
+      <> policyLines env.config
+      <> [env.style]
  where
   cfg = env.config.ideology
   (lo, hi) = frontRange env

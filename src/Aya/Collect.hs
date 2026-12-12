@@ -9,7 +9,7 @@ module Aya.Collect (
   mentionsEastAsia,
 ) where
 
-import Aya.Config (Config (..))
+import Aya.Config (Config (..), PolicyConfig (..))
 import Aya.Feed
 import Aya.Http (Http, fetchText)
 import Aya.Json (fieldOptions)
@@ -98,7 +98,9 @@ collectOne logger config http today now source = do
         Just time | dateOnly time -> eastAsiaDay time >= addDays (-1) today
         Just time -> time >= windowStart && time <= addUTCTime (12 * 3600) now
         Nothing -> maybe True (>= addDays (-1) today) raw.day
-      freshItems = take config.maxItemsPerSource (filter isFresh (nubBy sameLink raws))
+      freshItems = take config.maxItemsPerSource (filter (\raw -> isFresh raw && not (blocked raw)) (nubBy sameLink raws))
+      -- 内容禁区的关键词：标题或摘要含有就丢弃，不区分大小写。
+      blocked raw = any (`T.isInfixOf` T.toLower (raw.title <> " " <> raw.summary)) (map T.toLower config.policy.excludeKeywords)
       numbered = zipWith (toItem source) [1 :: Int ..] freshItems
       relevant item = mentionsEastAsia config.outerKeywords (item.title <> " " <> item.summary)
       (selected, rest) = case source.ring of

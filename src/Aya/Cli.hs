@@ -18,7 +18,7 @@ import Aya.Pipeline (runPipeline, stepNames)
 import Aya.Steps.Feature (runFeature)
 import Control.Concurrent.Async (withAsync)
 import Aya.Runtime (Env (..))
-import Aya.Types (Desk (..), Item (..), Ring (..))
+import Aya.Types (Desk (..), Item (..), Ring (..), Source (..))
 import Aya.Typst (typesetPaper)
 import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM, unless, when)
@@ -152,7 +152,7 @@ runCli = do
 -- | 采集并写出到当天的目录。
 collectNow :: Session -> Config -> IO Collection
 collectNow ses config = do
-  sources <- loadSources config.sourcesFile
+  sources <- filter (\source -> source.sourceId `notElem` config.policy.excludeSources) <$> loadSources config.sourcesFile
   http <- newHttp
   now <- getCurrentTime
   result <- collect ses.logger config http sources now
