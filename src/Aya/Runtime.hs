@@ -64,7 +64,7 @@ import GHC.Generics (Generic)
 import Data.Char (isSpace, ord)
 import Data.IORef
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (Day, UTCTime, defaultTimeLocale, diffUTCTime, formatTime, getCurrentTime)
@@ -217,9 +217,17 @@ runAgent env limits label (name, model) system tools prompt nudge slot = do
           }
   agent <- L.newAgentWithRequestOptions env.access.requestOptions options
   L.setTurnLimit agent (Just limits.turns)
+  -- 交稿之后就不再请求下一轮，即使同一批里还有读正文之类的调用（陆吾交卷示例的做法）。
+  L.setFinishTurn agent . Just $ \_ _ -> (L.EndTurn <$) <$> readIORef slot
   let logger = within label env.logger
   pulse <- newPulse
   _ <- L.subscribe agent (logEvent logger pulse)
+  -- 每次收到 HTTP 响应头：请求还活着，看门狗重新计时；非 2xx 的响应写一行（白泽随后按重试设置重试）。
+  L.setOnResponse agent . Just $ \response _ -> do
+    now <- getCurrentTime
+    modifyIORef' pulse.waitingSince (fmap (const now))
+    when (response.status < 200 || response.status >= 300) $
+      logLine logger pulse warn ("模型服务返回 HTTP " <> tshow response.status <> "，按重试设置重试")
   say logger ("开始，模型 " <> name)
   let -- 提示一次；模型中途没有响应、被看门狗中断时，接着已有的进度再提示，最多两次。
       ask text retries = do
@@ -281,8 +289,8 @@ logLine logger pulse level line = do
   writeIORef pulse.lastLine =<< getCurrentTime
 
 {- | 心跳与看门狗。一分钟没有新的日志时写一行，说明模型是在生成（收到了流式片段），还是没有动静。
-等模型输出时连续 @stall@ 秒一个片段也没有收到，就中断这次请求（陆吾没有重试的事件，
-请求卡住时只能这样发现），由 'runAgent' 接着进度重试。
+从 @RequestStart@ 起，连续 @stall@ 秒既没有响应头也没有流式片段，就中断这次请求，由 'runAgent'
+接着进度重试。白泽的请求超时只管到响应头到达为止，流式响应中途停住不会超时，只能这样发现。
 -}
 heartbeat :: Log -> Pulse -> Int -> IO () -> IO ()
 heartbeat logger pulse stall abortRun = forever do
@@ -309,10 +317,12 @@ heartbeat logger pulse stall abortRun = forever do
 
 logEvent :: Log -> Pulse -> L.AgentListener Void
 logEvent logger pulse event _ = case event of
-  L.TurnStart -> do
-    n <- atomicModifyIORef' pulse.turn (\k -> (k + 1, k + 1))
+  L.TurnStart -> atomicModifyIORef' pulse.turn (\k -> (k + 1, ()))
+  -- 准备好请求、真正调用模型之前：从这里开始等模型的输出。
+  L.RequestStart provider modelId -> do
+    n <- readIORef pulse.turn
     writeIORef pulse.waitingSince . Just =<< getCurrentTime
-    logLine logger pulse say ("第 " <> tshow n <> " 轮：请求模型")
+    logLine logger pulse say ("第 " <> tshow n <> " 轮：请求 " <> provider.providerName <> ":" <> modelId)
   L.MessageUpdate{} -> do
     atomicModifyIORef' pulse.chunks (\k -> (k + 1, ()))
     -- 收到片段：重新计时。
@@ -322,7 +332,13 @@ logEvent logger pulse event _ = case event of
   L.ToolExecutionStart _ tool arguments -> logLine logger pulse say ("调用 " <> tool <> "（" <> describeArguments arguments <> "）")
   L.ToolExecutionEnd _ tool result isError _
     | isError -> logLine logger pulse warn (tool <> " 出错：" <> T.take 300 (AI.contentText " " result.content))
-  L.TurnEnd message _ ->
+  L.TurnEnd message _ -> do
+    -- 白泽调整了思考强度（模型不支持请求的强度）时，在诊断里留了记录。
+    sequence_
+      [ logLine logger pulse warn ("思考强度被调整：" <> maybe "" (cleanText . tshow) d.details)
+      | d <- fromMaybe [] message.diagnostics
+      , d.kind == "thinking_level_adjusted"
+      ]
     logLine logger pulse (if isJust message.errorMessage then warn else say) . T.concat $
       [ "一轮结束：耗时 "
       , maybe "?" (\d -> tshow (d.milliseconds `div` 1000)) message.durationMs

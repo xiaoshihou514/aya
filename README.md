@@ -73,7 +73,7 @@
 
 ## 用法
 
-需要 GHC 9.14.2（或 9.12.4）与 cabal 3.18，以及 `typst` 和 ImageMagick（`magick`）。白泽和陆吾的 0.2.1 通过 Git 标签引入，见 `cabal.project`。
+需要 GHC 9.14.2（或 9.12.4）与 cabal 3.18，以及 `typst` 和 ImageMagick（`magick`）。白泽和陆吾通过 Git 引入，见 `cabal.project`：两个库开发版的版本号仍是 0.2.1，改进在标签 `v0.2.1` 之后，所以按提交号引用。
 
 所有产物都写进一个输出目录，用全局参数 `--out` 指定（写在子命令之前）；不指定时是 `out/<日期>`。约定统一用 `out/<日期>`，`out/` 不进 git。
 

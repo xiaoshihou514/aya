@@ -3,7 +3,7 @@
 模型用“提供商:模型”指明，例如 @google:gemini-4-hydrogen@、@local-proxy:gpt-5.6-luna@。
 内置提供商（Google、Anthropic、OpenAI 等）的模型取自白泽编译时嵌入的目录，认证按白泽的规则
 从环境变量读取，例如 Google 读 @GEMINI_API_KEY@。反代不在目录里，这里用 'B.chatModelFields'
-构造模型；不要求密钥的反代用白泽的无认证补全实现。输出上限、超时与重试交给陆吾的请求设置。
+构造模型，用 'B.openAICompatibleProviderOptions' 接入（不要求密钥的反代不发送认证头）。输出上限、超时与重试交给陆吾的请求设置。
 -}
 module Aya.Llm (
   LlmConfig (..),
@@ -17,7 +17,6 @@ module Aya.Llm (
 
 import Aya.Json (configOptions)
 import Baize.AI qualified as B
-import Baize.Api.OpenAICompletions (openAICompletionsApi, openAICompletionsKeylessApi)
 import Baize.ModelSchema (ModelThinkingLevel (..), ThinkingLevel (..))
 import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (..), genericParseJSON, genericToJSON, object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Map.Strict qualified as Map
@@ -128,19 +127,17 @@ parseThinking = \case
   "max" -> AI.Max
   _ -> AI.Off
 
+-- | 反代用白泽的 'B.openAICompatibleProviderOptions' 接入：有没有密钥决定用哪种补全实现，由它一并处理。
 proxyProvider :: ProxyConfig -> IO B.Provider
 proxyProvider proxy =
   B.createProvider
-    (B.createProviderOptions proxy.proxyId (B.ApiKeyOnly auth) (B.ChatByApi [chat] Map.empty))
+    (B.openAICompatibleProviderOptions proxy.proxyId proxy.baseUrl auth [chatModel proxy m | m <- proxy.models])
       { B.cpName = Just proxy.proxyId
-      , B.cpBaseUrl = Just proxy.baseUrl
-      , B.cpModels = [B.AnyChat (B.SomeModel (chatModel proxy m)) | m <- proxy.models]
       }
  where
-  -- 不要求密钥的反代：keylessAuth 只声明“已配置”，还要显式选白泽的无认证补全实现，请求才不带 Authorization。
-  (auth, chat) = case proxy.apiKeyEnv of
-    Nothing -> (B.keylessAuth (proxy.proxyId <> "（无需密钥）"), B.someChatApi openAICompletionsKeylessApi)
-    Just variable -> (B.envApiKeyAuth (proxy.proxyId <> " 接口密钥") [variable], B.someChatApi openAICompletionsApi)
+  auth = case proxy.apiKeyEnv of
+    Nothing -> B.CompatibleKeyless
+    Just variable -> B.CompatibleApiKey (B.envApiKeyAuth (proxy.proxyId <> " 接口密钥") [variable])
 
 -- | 反代上的一个聊天模型。支持推理的模型把 xhigh 显式映射为服务接受的字符串，否则白泽会降为 high。
 chatModel :: ProxyConfig -> ProxyModel -> B.Model 'B.OpenAICompletions
