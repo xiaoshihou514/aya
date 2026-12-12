@@ -186,19 +186,13 @@ deskSystemPrompt env desk =
       <> [ "9. 不要与前几期雷同：标题列表之后附有本报前几期已经登过的稿件。同一事件没有实质性新进展的，不写；有新进展的写成续报：标题与导语突出新进展，旧的事实只在背景里一句带过，follow_up 用一句话写明新进展，importance 按新进展本身打分。宁可多写前几期没有报道过的事件。"
          | not (null env.history.past)
          ]
-      <> outerRules
+      <> deskRules
       <> policyLines env.config
       <> ["", env.style]
  where
-  outerRules = case desk.ring of
-    Core -> []
-    Outer ->
-      [ ""
-      , "外部视角的特别规则：这些标题来自东亚以外的媒体，已按关键词预筛，其中很多只是顺带提到东亚。只选两类："
-      , "（甲）东亚国家、企业或人物对外输出（外交、投资、贸易、军事、科技、文化）在其他地区引起的报道；"
-      , "（乙）源头不在东亚、但会影响东亚的事件，例如美国或欧洲的对华政策、关税与制裁、地区冲突对东亚的牵连。"
-      , "这类稿件的电头写外国媒体所在地或事件发生地；note 写清这家外国媒体的立场或角度。"
-      ]
+  deskRules = case desk.rules of
+    Just rules | not (null rules) -> ["", desk.name <> "的特别规则："] <> rules
+    _ -> []
 
 deskPrompt :: Env -> Desk -> [Item] -> Text
 deskPrompt env desk items =

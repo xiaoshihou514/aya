@@ -210,7 +210,7 @@ instance ToJSON Filed where
 --------------------------------------------------------------------------------
 
 {- | 一个分区：负责哪些地区的源，关注什么。@code@ 用作稿件编号的前缀。
-外围分区（@ring = "outer"@）负责全部外围源，不看 @regions@。
+外围分区（@ring = "outer"@）负责全部外围源，不看 @regions@。@rules@ 是本分区特有的选稿规则，可省略。
 -}
 data Desk = Desk
   { name :: Text
@@ -218,6 +218,7 @@ data Desk = Desk
   , regions :: [Text]
   , ring :: Ring
   , focus :: Text
+  , rules :: Maybe [Text]
   }
   deriving stock (Show, Generic)
 

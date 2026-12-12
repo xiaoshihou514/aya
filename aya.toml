@@ -34,6 +34,12 @@ outer_keywords = [
   "chino", "china", "Pekín", "Japón", "japonés", "Corea", "Taiwán", "Asia", "chinesa", "chinês", "Pequim", "Japão", "Coreia", "Ásia", "Cina", "cinese", "Giappone",
   "Китай", "Китая", "Китаем", "КНР", "Пекин", "Си Цзиньпин", "Япони", "Корея", "Кореи", "КНДР", "Тайван", "Вьетнам", "АСЕАН", "Азиатско",
   "Çin", "Japonya", "Kore", "Tayvan",
+  # 海外侨胞
+  "Asian American", "Asian Americans", "Asian-American", "Asian Canadian", "Asian Australian", "British Chinese", "anti-Asian",
+  "Chinatown", "Koreatown", "Japantown", "Little Saigon", "Little Manila", "overseas Chinese", "ethnic Chinese",
+  "Chinese-American", "Korean-American", "Japanese-American", "Vietnamese-American", "Filipino-American", "OFW", "OFWs",
+  "asiatique", "asiatiques", "communauté chinoise", "Asiaten", "asiatischstämmig", "chinesischstämmig",
+  "asiático", "asiáticos", "comunidad china", "barrio chino", "comunidade chinesa", "китайская диаспора", "китайской диаспоры",
   "الصين", "صيني", "بكين", "اليابان", "كوريا", "تايوان", "آسيا",
   "چین", "ژاپن", "کره",
 ]
@@ -110,7 +116,15 @@ name = "外部视角"
 code = "EXT"
 regions = []
 ring = "outer"
-focus = "东亚以外的媒体如何报道东亚"
+focus = "东亚以外的媒体如何报道东亚，以及影响东亚、东南亚海外侨胞的事件"
+# rules 是本分区特有的选稿规则，逐条写进它的提示词；其他分区也可以写。
+rules = [
+  "这些标题来自东亚以外的媒体，已按关键词预筛，其中很多只是顺带提到东亚。只选三类：",
+  "（甲）东亚国家、企业或人物对外输出（外交、投资、贸易、军事、科技、文化）在其他地区引起的报道；",
+  "（乙）源头不在东亚、但会影响东亚的事件，例如美国或欧洲的对华政策、关税与制裁、地区冲突对东亚的牵连；",
+  "（丙）影响东亚、东南亚海外侨胞的事件：所在国的移民、签证与入籍政策，针对亚裔的歧视、仇恨犯罪与治安事件，侨胞社区的权益、劳工处境与重大事故，侨胞参政，以及撤侨与领事保护。",
+  "这类稿件的电头写外国媒体所在地或事件发生地；note 写清这家外国媒体的立场或角度。涉及侨胞的稿件写明是哪国、哪个群体（例如“美国华裔”“日本的越南技能实习生”“中东的菲律宾劳工”）。",
+]
 
 ################################################################################
 # 版面：按版次排列，第一个是要闻版。criteria 是选稿标准，逐条写进分区编辑与主编的提示词。
@@ -180,12 +194,13 @@ criteria = [
 
 [[boards]]
 name = "国际视野"
-duty = "东亚以外的媒体如何报道东亚，以及源头不在东亚、但影响东亚的事件"
+duty = "东亚以外的媒体如何报道东亚，源头不在东亚、但影响东亚的事件，以及东亚、东南亚海外侨胞的处境"
 min_stories = 4
 max_stories = 10
 outer = true
 criteria = [
   "入选：东亚以外主流媒体对东亚的报道与评论；源头不在东亚、但影响东亚的事件，例如美欧的对华政策、关税与制裁、地区冲突的牵连。",
+  "入选：影响东亚、东南亚海外侨胞的事件，例如所在国的移民与签证政策、针对亚裔的歧视与仇恨犯罪、侨胞社区的权益与劳工处境、撤侨与领事保护。",
   "优先：能体现外国媒体独特立场或独家信息的报道。",
   "不选：只是顺带提到东亚的报道。",
 ]
