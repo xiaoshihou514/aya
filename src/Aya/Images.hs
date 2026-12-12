@@ -10,7 +10,7 @@ JPEG，长边不超过 1400 像素；宽度不足 400 像素、长宽比过于�
 module Aya.Images (illustrate) where
 
 import Aya.Http (Http, fetchBytes, fetchText, resolveUrl)
-import Aya.Log (say)
+import Aya.Log (Log, say)
 import Aya.Time (dayFromUrl)
 import Data.Time (diffDays)
 import Aya.Edition
@@ -36,8 +36,8 @@ import Text.HTML.TagSoup
 import Text.Read (readMaybe)
 
 -- | 给每版的正式稿件（不含简讯）与深度报道配图。
-illustrate :: Http -> FilePath -> Edition -> IO Edition
-illustrate http directory edition = do
+illustrate :: Log -> Http -> FilePath -> Edition -> IO Edition
+illustrate logger http directory edition = do
   createDirectoryIfMissing True (directory </> "images")
   semaphore <- newQSem 8
   let throttled :: forall a. IO a -> IO a
@@ -55,7 +55,7 @@ illustrate http directory edition = do
     pure section{articles}
   features <- forConcurrently edition.features \feature -> (`setFeatureImage` feature) <$> pick feature.sources
   let found = length [() | s <- illustrated, a <- s.articles, Just _ <- [a.image]]
-  say ("配图：" <> tshow found <> " / " <> tshow (length stories) <> " 篇稿件")
+  say logger ("配图：" <> tshow found <> " / " <> tshow (length stories) <> " 篇稿件")
   pure edition{sections = illustrated, features}
  where
   pickImage candidates shared sources = firstJustM

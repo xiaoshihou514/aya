@@ -137,6 +137,24 @@ cabal run aya -- render $D                                # 用 edition.json 重
 
 选源的原则、每个源的实测情况和不可用的源见 [research/来源调研.md](research/来源调研.md)。重新测源用 `python3 research/probe.py 列表文件`。
 
+## 日志
+
+运行日志同时写到标准错误和输出目录里的 `run.log`（追加），每行开头是距开始的秒数，方括号里是范围（哪个分区、哪一步）：
+
+```
+   21.1s [编辑部] 调用 view_article（article_id=A01）
+   62.6s [编辑部] 第 3 轮：请求模型
+  135.6s [编辑部] 第 3 轮：模型正在生成，过去 73 秒收到 99 段流式输出
+  211.7s [编辑部] 调用 submit_stance（commentary=2 个字段，front=5 项，notes=3 项）
+   67.0s 警告 [外部视角] read_article 出错：读取失败：HTTP 403。……
+```
+
+- 需要留意的记录标“警告”（工具出错、换备用模型、催交），失败的标“失败”（没有交稿、排版失败），可以直接 grep；
+- 智能体每一轮开始、每次调用工具（参数写成“键=值”）、每一轮结束（耗时与词元）各一行；
+- 一分钟没有新记录时写一行心跳，说明模型是在生成，还是没有动静（排队、思考或重试）。
+
+日志写成“操作 + 处理者”：代码里只调用 `say`、`warn`、`alert`，用 `within` 加范围；记录交给 `Log` 里的处理者决定写到哪里（`src/Aya/Log.hs`），换处理者就能换去向，例如测试时收进内存。
+
 ## 产物
 
 输出目录（默认 `out/<日期>`）下有：
@@ -148,4 +166,5 @@ cabal run aya -- render $D                                # 用 edition.json 重
 - `step.<步骤>.json`：流水线每一步的记录，例如深度报道的检索与细读记录、语言编辑的改稿清单与依据；
 - `images/`：从原文网页取到的配图；
 - `paper.json`、`paper.typ`：排版用的数据与 Typst 源码，可以直接 `typst compile paper.typ` 重新编译；
-- `report.pdf`、`report.md`：报纸版与 Markdown 版。
+- `report.pdf`、`report.md`：报纸版与 Markdown 版；
+- `run.log`：运行日志。

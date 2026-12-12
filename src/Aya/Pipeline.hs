@@ -21,7 +21,7 @@ import Aya.Config (Config (..))
 import Aya.Edition
 import Aya.Images (illustrate)
 import Aya.Json (writeJson)
-import Aya.Log (say)
+import Aya.Log (say, within)
 import Aya.Runtime
 import Aya.Steps.Copyedit (Pass (..), copyeditPass, copyeditReport)
 import Aya.Steps.Feature (runFeature)
@@ -51,7 +51,7 @@ runPipeline env directory steps pending base = do
     unknown -> fail ("未知的流水线步骤：" <> T.unpack (T.intercalate "、" unknown) <> "；可用的有 " <> T.unpack (T.intercalate "、" (map fst stepNames)))
   let enabled name = name `elem` steps
       labels = [label | (name, label) <- stepNames, enabled name]
-  say ("流水线：同时运行 " <> (if null labels then "（无）" else T.intercalate "、" labels))
+  say logger ("同时运行 " <> (if null labels then "（无）" else T.intercalate "、" labels))
   (featured, ideological, firstPass) <-
     runConcurrently $
       (,,)
@@ -63,11 +63,11 @@ runPipeline env directory steps pending base = do
   let afterIdeology = maybe base fst ideological
       withFeatures = afterIdeology{features = maybe afterIdeology.features ((.features) . fst) featured}
       merged = maybe withFeatures (\p -> applyPassages p.replacements withFeatures) firstPass
-  say "流水线：第一轮完成，开始语言编辑的第二遍与配图"
+  say logger "第一轮完成，开始语言编辑的第二遍与配图"
   (secondPass, pictured) <-
     concurrently
       (whenEnabled (enabled "copyedit") (copyeditPass env (not . isBody) merged))
-      (whenEnabled env.config.fetchImages (illustrate env.http directory merged))
+      (whenEnabled env.config.fetchImages (illustrate env.logger env.http directory merged))
   let edited = maybe merged (\p -> applyPassages p.replacements merged) secondPass
       copyedit = copyeditReport (catMaybes [firstPass, secondPass]) <$ firstPass
       final = maybe edited (`withImagesOf` edited) pictured
@@ -75,6 +75,7 @@ runPipeline env directory steps pending base = do
   forM_ copyedit (saveStep "copyedit" edited)
   pure final{colophon = final.colophon <> concatMap colophonLines reports}
  where
+  logger = within "流水线" env.logger
   whenEnabled :: Bool -> IO a -> IO (Maybe a)
   whenEnabled on action = if on then Just <$> action else pure Nothing
   feature = case pending of
@@ -87,7 +88,7 @@ runPipeline env directory steps pending base = do
   saveStep name edition report = do
     writeJson (directory </> ("edition." <> T.unpack name <> ".json")) edition
     writeJson (directory </> ("step." <> T.unpack name <> ".json")) report
-    say ("流水线：" <> report.summary)
+    say logger report.summary
   colophonLines report =
     [report.summary <> "词元：输入约 " <> tshow report.inputTokens <> "，输出约 " <> tshow report.outputTokens <> "。"]
       <> ["（" <> report.step <> " 的问题记录：" <> T.intercalate "；" report.problems <> "）" | not (null report.problems)]

@@ -9,7 +9,7 @@ import Aya.Assemble (assemble, fallbackLayout)
 import Aya.Edition (Edition (..))
 import Aya.History
 import Aya.Http (newHttp)
-import Aya.Log (say)
+import Aya.Log (Log, Sink, alert, logToFile, newRunLog, say, warn, within)
 import Aya.Images (illustrate)
 import Aya.Json (readJson, writeJson)
 import Aya.Llm
@@ -38,7 +38,6 @@ import Luwu.Ai qualified as AI
 import Options.Applicative
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
-import System.IO (stderr)
 
 data Command
   = Collect
@@ -114,19 +113,30 @@ parser =
       <*> modelOptions
       <*> many (strOption (long "step" <> metavar "步骤" <> help ("要运行的步骤，按给出的顺序；默认按配置" <> stepHelp)))
 
+-- | 一次运行的日志：写日志用的 'Log'，以及把日志接到输出目录 run.log 的句柄。
+data Session = Session
+  { logger :: Log
+  , sink :: Sink
+  }
+
 runCli :: IO ()
 runCli = do
   opts <- execParser parser
   loaded <- loadConfig opts.configFile
+  (logger, sink) <- newRunLog
   let config = loaded{outputOverride = opts.outDir}
+      ses = Session{logger, sink}
   case opts.subcommand of
     Collect -> do
-      result <- collectNow config
-      summarize result
-    Smoke identifier -> smoke config identifier
-    Run runOpts -> runEdition config runOpts
-    Steps directory stepOpts -> runSteps config directory stepOpts
+      result <- collectNow ses config
+      summarize ses result
+    Smoke identifier -> smoke ses config identifier
+    Run runOpts -> runEdition ses config runOpts
+    Steps directory stepOpts -> do
+      logToFile sink (directory </> "run.log")
+      runSteps ses config directory stepOpts
     Render directory -> do
+      logToFile sink (directory </> "run.log")
       saved <- doesFileExist (directory </> "edition.json")
       edition <-
         if saved
@@ -137,35 +147,35 @@ runCli = do
             deskReports <- readJson (directory </> "desks.json")
             editorReport <- readJson (directory </> "editor.json")
             pure (baseEdition config emptyHistory [] result deskReports editorReport)
-      rerender config directory edition
+      rerender ses config directory edition
 
 -- | 采集并写出到当天的目录。
-collectNow :: Config -> IO Collection
-collectNow config = do
+collectNow :: Session -> Config -> IO Collection
+collectNow ses config = do
   sources <- loadSources config.sourcesFile
   http <- newHttp
   now <- getCurrentTime
-  result <- collect config http sources now
-  directory <- editionDirectory config result
+  result <- collect ses.logger config http sources now
+  directory <- editionDirectory ses config result
   writeJson (directory </> "collection.json") result
-  TIO.hPutStrLn stderr ("采集结果已写入 " <> T.pack (directory </> "collection.json"))
+  say ses.logger ("采集结果已写入 " <> T.pack (directory </> "collection.json"))
   pure result
 
-summarize :: Collection -> IO ()
-summarize result = do
+-- | 采集的汇总。
+summarize :: Session -> Collection -> IO ()
+summarize ses result = do
+  let logger = within "采集" ses.logger
   let stats = result.stats
       failed = [s | s <- stats, isJust s.failure]
       silent = [s | s <- stats, isNothing s.failure, s.fresh == 0]
-  TIO.putStrLn ("源 " <> tshow (length stats) <> " 个，失败 " <> tshow (length failed) <> " 个，时间窗内为空 " <> tshow (length silent) <> " 个")
-  TIO.putStrLn ("交给编辑的条目 " <> tshow (length result.items) <> " 条，外围未入选 " <> tshow (length result.outerRest) <> " 条")
+  say logger ("源 " <> tshow (length stats) <> " 个，失败 " <> tshow (length failed) <> " 个，时间窗内为空 " <> tshow (length silent) <> " 个")
+  say logger ("交给编辑的条目 " <> tshow (length result.items) <> " 条，外围未入选 " <> tshow (length result.outerRest) <> " 条")
   let byRegion = Map.fromListWith (+) [(s.region, s.kept) | s <- stats]
-  mapM_ (\(region, n) -> TIO.putStrLn ("  " <> region <> "：" <> tshow n)) (Map.toList byRegion)
+  say logger ("各地区保留：" <> T.intercalate "，" [region <> " " <> tshow n | (region, n) <- Map.toList byRegion])
   unless (null failed) do
-    TIO.putStrLn "失败："
-    mapM_ (\s -> TIO.putStrLn ("  " <> s.name <> "：" <> fromMaybe "" s.failure)) failed
+    warn logger ("失败的源：" <> T.intercalate "；" [s.name <> "（" <> fromMaybe "" s.failure <> "）" | s <- failed])
   unless (null silent) do
-    TIO.putStrLn "时间窗内为空："
-    mapM_ (\s -> TIO.putStrLn ("  " <> s.name <> "（解析出 " <> tshow s.fetched <> " 条）")) silent
+    say logger ("时间窗内为空的源：" <> T.intercalate "；" [s.name <> "（解析出 " <> tshow s.fetched <> " 条）" | s <- silent])
 
 -- | 按命令行换模型。
 withModels :: ModelOptions -> Config -> Config
@@ -181,8 +191,8 @@ withModels opts config =
   base = config.llm
 
 -- | 准备智能体的运行环境。
-newEnv :: Config -> History -> Collection -> IO Env
-newEnv config history result = do
+newEnv :: Session -> Config -> History -> Collection -> IO Env
+newEnv ses config history result = do
   llm <- newLlm config.llm
   primary <- resolveModel llm config.llm.primaryModel
   fallback <- forM config.llm.fallbackModel (resolveModel llm)
@@ -203,27 +213,29 @@ newEnv config history result = do
       , style = styleGuide
       , http
       , history
+      , logger = ses.logger
       }
 
 {- | 读入前几期：@<output_dir>/<日期>/@ 里的 edition.json（旧的输出目录没有时，由采集结果、
 分区稿件与主编编排生成）与 collection.json。读不了的跳过。
 -}
-loadHistory :: Config -> Day -> IO History
-loadHistory config today = do
+loadHistory :: Session -> Config -> Day -> IO History
+loadHistory ses config today = do
   found <- forM [1 .. config.history.lookbackDays] \n -> do
     let day = addDays (negate (fromIntegral n)) today
         directory = config.outputDir </> formatTime defaultTimeLocale "%Y-%m-%d" day
     outcome <- try (loadPast directory)
     case outcome of
       Left (problem :: SomeException) -> do
-        say ("前几期：跳过 " <> T.pack directory <> "（" <> T.take 120 (T.pack (displayException problem)) <> "）")
+        warn logger ("跳过 " <> T.pack directory <> "（" <> T.take 120 (T.pack (displayException problem)) <> "）")
         pure Nothing
       Right Nothing -> pure Nothing
       Right (Just (edition, urls)) -> pure (Just (Past{day, edition}, urls))
   let pasts = catMaybes found
-  unless (null pasts) (say ("前几期：参考 " <> T.intercalate "、" [shortDate p.day | (p, _) <- pasts]))
+  unless (null pasts) (say logger ("参考 " <> T.intercalate "、" [shortDate p.day | (p, _) <- pasts]))
   pure History{past = map fst pasts, seenUrls = Set.unions (map snd pasts), threshold = config.history.similarity}
  where
+  logger = within "前几期" ses.logger
   loadPast directory = do
     let file name = directory </> name
     hasEdition <- doesFileExist (file "edition.json")
@@ -243,22 +255,22 @@ loadHistory config today = do
     pure ((,urls) <$> edition)
 
 -- | 出一期日报：采集、分区编辑、主编、流水线、出版。
-runEdition :: Config -> RunOptions -> IO ()
-runEdition baseConfig runOpts = do
+runEdition :: Session -> Config -> RunOptions -> IO ()
+runEdition ses baseConfig runOpts = do
   let config = withModels runOpts.models baseConfig
   collected <- case runOpts.collectionFile of
     Just path -> readJson path
-    Nothing -> collectNow config
-  history <- loadHistory config collected.editionDay
+    Nothing -> collectNow ses config
+  history <- loadHistory ses config collected.editionDay
   let (result, dropped) = if config.history.dropSeenItems then dropSeen history collected else (collected, 0)
       historyNotes =
         [ "去重：参考前几期（" <> T.intercalate "、" [shortDate p.day | p <- history.past] <> "），去掉已经采集过的条目 " <> tshow dropped <> " 条。"
         | not (null history.past)
         ]
-  when (dropped > 0) (say ("去重：去掉前几期已经采集过的条目 " <> tshow dropped <> " 条"))
-  summarize result
-  env <- newEnv config history result
-  directory <- editionDirectory config result
+  when (dropped > 0) (say (within "前几期" ses.logger) ("去掉已经采集过的条目 " <> tshow dropped <> " 条"))
+  summarize ses result
+  env <- newEnv ses config history result
+  directory <- editionDirectory ses config result
   deskReports <- case runOpts.desksFile of
     Just path -> readJson path
     Nothing -> do
@@ -279,22 +291,22 @@ runEdition baseConfig runOpts = do
     let base = baseEdition config history historyNotes result deskReports editorReport
     writeJson (directory </> "edition.base.json") base
     final <- runPipeline env directory steps pending base
-    publish config directory final
+    publish ses config directory final
  where
   noEditor = EditorReport{layout = Nothing, model = "", problems = [], inputTokens = 0, outputTokens = 0}
   deskOrder name = length (takeWhile (\d -> d.name /= name) baseConfig.desks)
 
 -- | 在已有的一期上单独运行流水线的步骤。
-runSteps :: Config -> FilePath -> StepOptions -> IO ()
-runSteps baseConfig directory stepOpts = do
+runSteps :: Session -> Config -> FilePath -> StepOptions -> IO ()
+runSteps ses baseConfig directory stepOpts = do
   let config = (withModels stepOpts.stepModels baseConfig){outputOverride = Just directory}
       steps = if null stepOpts.chosenSteps then config.pipeline.steps else stepOpts.chosenSteps
   result <- readJson (directory </> "collection.json")
   start <- readJson (fromMaybe (directory </> "edition.base.json") stepOpts.input)
-  history <- loadHistory config start.day
-  env <- newEnv config history result
+  history <- loadHistory ses config start.day
+  env <- newEnv ses config history result
   final <- runPipeline env directory steps Nothing start
-  publish config directory final
+  publish ses config directory final
 
 -- | 由采集结果、分区稿件与主编编排生成基础信息。主编没有交版时按建议版面直接拼版。
 baseEdition :: Config -> History -> [Text] -> Collection -> [DeskReport] -> EditorReport -> Edition
@@ -308,30 +320,32 @@ baseEdition config history notes result deskReports editorReport =
     Nothing -> (fallbackLayout config.boards filed, True)
 
 -- | 重新排版：重新配图，再出版。
-rerender :: Config -> FilePath -> Edition -> IO ()
-rerender config directory edition = do
+rerender :: Session -> Config -> FilePath -> Edition -> IO ()
+rerender ses config directory edition = do
   illustrated <-
     if config.fetchImages
       then do
         http <- newHttp
-        illustrate http directory edition
+        illustrate ses.logger http directory edition
       else pure edition
-  publish config directory illustrated
+  publish ses config directory illustrated
 
 -- | 出版：写出 edition.json，再输出 Markdown 与 Typst 报纸。配图已经由流水线配好。
-publish :: Config -> FilePath -> Edition -> IO ()
-publish config directory illustrated = do
+publish :: Session -> Config -> FilePath -> Edition -> IO ()
+publish ses config directory illustrated = do
   writeJson (directory </> "edition.json") illustrated
   finishedAt <- getCurrentTime
   let stamp = "出版时间：" <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M" (utcToLocalTime (hoursToTimeZone 8) finishedAt)) <> "（东八区）。"
       paper = paperOf "東亞視界" "幻想乡新闻社 出版" "射命丸文" [stamp] illustrated
       markdownPath = directory </> "report.md"
   TIO.writeFile markdownPath (renderMarkdown paper)
-  TIO.putStrLn ("日报已写入 " <> T.pack markdownPath)
+  say logger ("日报已写入 " <> T.pack markdownPath)
   typeset <- typesetPaper config.templateFile directory paper
   case typeset of
-    Right pdf -> TIO.putStrLn ("报纸版式已写入 " <> T.pack pdf)
-    Left problem -> TIO.putStrLn problem
+    Right pdf -> say logger ("报纸版式已写入 " <> T.pack pdf)
+    Left problem -> alert logger problem
+ where
+  logger = within "出版" ses.logger
 
 resolveModel :: Llm -> Text -> IO (Text, AI.Model)
 resolveModel llm identifier =
@@ -339,17 +353,19 @@ resolveModel llm identifier =
     Just model -> pure (identifier, model)
     Nothing -> fail ("找不到模型：" <> T.unpack identifier)
 
-editionDirectory :: Config -> Collection -> IO FilePath
-editionDirectory config result = do
+-- | 这一期的输出目录；日志从此也写进目录里的 run.log。
+editionDirectory :: Session -> Config -> Collection -> IO FilePath
+editionDirectory ses config result = do
   let directory = case config.outputOverride of
         Just chosen -> chosen
         Nothing -> config.outputDir </> formatTime defaultTimeLocale "%Y-%m-%d" result.editionDay
   createDirectoryIfMissing True directory
+  logToFile ses.sink (directory </> "run.log")
   pure directory
 
 -- | 冒烟测试：一次工具调用的往返。
-smoke :: Config -> Maybe Text -> IO ()
-smoke config identifier = do
+smoke :: Session -> Config -> Maybe Text -> IO ()
+smoke ses config identifier = do
   let chosen = fromMaybe config.llm.primaryModel identifier
   let base = config.llm
   llm <- newLlm base{primaryModel = chosen, fallbackModel = Nothing}
@@ -373,10 +389,11 @@ smoke config identifier = do
   state <- L.agentState agent
   let replies = [AI.contentText "" m.assistantContent | AI.MAssistant m <- state.messages]
       called = not (null [() | AI.MToolResult _ <- state.messages])
-  TIO.putStrLn ("模型：" <> chosen)
-  TIO.putStrLn ("调用了工具：" <> if called then "是" else "否")
-  TIO.putStrLn ("回答：" <> T.strip (T.concat replies))
-  when (isJust state.errorMessage) (TIO.putStrLn ("错误：" <> fromMaybe "" state.errorMessage))
+  let logger = within "冒烟测试" ses.logger
+  say logger ("模型：" <> chosen)
+  say logger ("调用了工具：" <> if called then "是" else "否")
+  say logger ("回答：" <> T.strip (T.concat replies))
+  when (isJust state.errorMessage) (alert logger ("错误：" <> fromMaybe "" state.errorMessage))
 
 tshow :: (Show a) => a -> Text
 tshow = T.pack . show

@@ -13,7 +13,7 @@ import Aya.Config (Config (..))
 import Aya.Feed
 import Aya.Http (Http, fetchText)
 import Aya.Json (fieldOptions)
-import Aya.Log (say)
+import Aya.Log (Log, say, warn, within)
 import Aya.Time (eastAsia, eastAsiaDay)
 import Aya.Types
 import Control.Concurrent.Async (forConcurrently)
@@ -70,12 +70,12 @@ instance FromJSON Collection where
   parseJSON = genericParseJSON fieldOptions
 
 -- | 抓取全部新闻源。
-collect :: Config -> Http -> [Source] -> UTCTime -> IO Collection
-collect config http sources now = do
+collect :: Log -> Config -> Http -> [Source] -> UTCTime -> IO Collection
+collect logger config http sources now = do
   semaphore <- newQSem config.fetchConcurrency
   let today = eastAsiaDay now
   results <- forConcurrently sources \source ->
-    bracket_ (waitQSem semaphore) (signalQSem semaphore) (collectOne config http today now source)
+    bracket_ (waitQSem semaphore) (signalQSem semaphore) (collectOne (within "采集" logger) config http today now source)
   pure
     Collection
       { collectedAt = now
@@ -85,8 +85,8 @@ collect config http sources now = do
       , stats = [stat | (stat, _, _) <- results]
       }
 
-collectOne :: Config -> Http -> Day -> UTCTime -> Source -> IO (SourceStat, [Item], [Item])
-collectOne config http today now source = do
+collectOne :: Log -> Config -> Http -> Day -> UTCTime -> Source -> IO (SourceStat, [Item], [Item])
+collectOne logger config http today now source = do
   started <- getCurrentTime
   outcome <- fetchSource http today source
   finished <- getCurrentTime
@@ -116,11 +116,12 @@ collectOne config http today now source = do
           , failure = either Just (const Nothing) outcome
           , millis = elapsed
           }
-  say case outcome of
-    Left problem -> "采集 " <> source.name <> "：失败（" <> problem <> "）"
+  case outcome of
+    Left problem -> warn logger (source.name <> "：失败（" <> problem <> "）")
     Right _ ->
-      "采集 " <> source.name <> "：" <> tshow (length raws) <> " 条，时间窗内 "
-        <> tshow (length freshItems) <> " 条，保留 " <> tshow (length selected) <> " 条"
+      say logger $
+        source.name <> "：" <> tshow (length raws) <> " 条，时间窗内 "
+          <> tshow (length freshItems) <> " 条，保留 " <> tshow (length selected) <> " 条"
   pure (stat, selected, rest)
  where
   sameLink a b = a.link == b.link

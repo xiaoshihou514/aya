@@ -48,21 +48,25 @@ import Aya.Feed (cleanText)
 import Aya.History (History)
 import Aya.Http (Http)
 import Aya.Llm (Llm (..))
-import Aya.Log (say)
+import Aya.Log (Log, alert, say, warn, within)
 import Aya.Time (formatEastAsia)
 import Aya.Types
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (withAsync)
 import Control.Exception (SomeException, displayException, try)
-import Control.Monad (when)
+import Control.Monad (forever, when)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Aya.Json (snakeOptions)
 import Data.Aeson (FromJSON (..), Key, ToJSON (..), Value (..), genericParseJSON, genericToJSON, withObject, (.:))
 import GHC.Generics (Generic)
 import Data.Char (isSpace, ord)
 import Data.IORef
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (Day, defaultTimeLocale, formatTime)
+import Data.Time (Day, UTCTime, defaultTimeLocale, diffUTCTime, formatTime, getCurrentTime)
 import Data.Void (Void)
 import Luwu qualified as L
 import Luwu.Agent.Tool qualified as LT
@@ -89,6 +93,7 @@ data Env = Env
   , http :: Http
   , history :: History
   -- ^ 前几期，用来避免雷同。
+  , logger :: Log
   }
 
 -- | 一次智能体运行的限制：最多几轮模型请求，总时限几分钟。
@@ -160,7 +165,7 @@ withFallback env label attempt check = do
   case env.fallback of
     Just backup
       | failures >= 2 -> do
-          say ("[" <> label <> "] " <> fst env.primary <> " 本次已 " <> tshow failures <> " 次不合格，直接使用 " <> fst backup)
+          warn (within label env.logger) (fst env.primary <> " 本次已 " <> tshow failures <> " 次不合格，直接使用 " <> fst backup)
           run <- attempt backup
           pure (run, map (tagWith run) (problemsOf run))
     _ -> tryPrimary
@@ -174,7 +179,7 @@ withFallback env label attempt check = do
         Nothing -> pure (first, map (tagWith first) firstProblems)
         Just backup -> do
           atomicModifyIORef' env.primaryFailures \n -> (n + 1, ())
-          say ("[" <> label <> "] " <> fst env.primary <> " 的产出不合格（" <> T.intercalate "；" firstProblems <> "），改用 " <> fst backup)
+          warn (within label env.logger) (fst env.primary <> " 的产出不合格（" <> T.intercalate "；" firstProblems <> "），改用 " <> fst backup)
           second <- attempt backup
           let secondProblems = problemsOf second
               notes = map (tagWith first) firstProblems <> map (tagWith second) secondProblems
@@ -211,47 +216,105 @@ runAgent env limits label (name, model) system tools prompt nudge slot = do
           }
   agent <- L.newAgentWithRequestOptions env.access.requestOptions options
   L.setTurnLimit agent (Just limits.turns)
-  _ <- L.subscribe agent (logEvent label)
-  say ("[" <> label <> "] 开始，模型 " <> name)
-  outcome <- try . timeout (limits.minutes * 60 * 1_000_000) $ do
+  let logger = within label env.logger
+  pulse <- newPulse
+  _ <- L.subscribe agent (logEvent logger pulse)
+  say logger ("开始，模型 " <> name)
+  outcome <- withAsync (heartbeat logger pulse) \_ -> try . timeout (limits.minutes * 60 * 1_000_000) $ do
     L.prompt agent (L.TextPrompt prompt [])
     submitted <- readIORef slot
     when (isNothing submitted) do
       -- 催交只再给两轮：仍不提交就算不合格，换备用模型。轮数上限按每次提示重新计数。
       L.setTurnLimit agent (Just 2)
-      say ("[" <> label <> "] 没有提交，催一次")
+      warn logger "没有提交，催一次"
       L.prompt agent (L.TextPrompt nudge [])
   state <- L.agentState agent
   value <- readIORef slot
   let usages = [message.usage | AI.MAssistant message <- state.messages]
-      failure = case outcome of
+      problem = case outcome of
         Left (exception :: SomeException) -> Just (T.pack (displayException exception))
         Right Nothing -> Just "超时"
         Right (Just ()) -> state.errorMessage
-  say ("[" <> label <> "] 结束" <> maybe "" ("：" <>) failure)
+  case (problem, value) of
+    (Just why, _) -> alert logger ("结束：" <> why)
+    (Nothing, Nothing) -> alert logger "结束：没有提交"
+    (Nothing, Just _) -> say logger "结束"
   pure
     Run
       { value
       , modelName = name
       , inputTokens = sum [u.input + u.cacheRead | u <- usages]
       , outputTokens = sum [u.output | u <- usages]
-      , failure
+      , failure = problem
       }
 
-logEvent :: Text -> L.AgentListener Void
-logEvent label event _ = case event of
-  L.ToolExecutionStart _ tool arguments -> say ("[" <> label <> "] 调用 " <> tool <> " " <> T.take 80 (cleanText (tshow arguments)))
+-- | 心跳用的状态：上次写日志的时刻、此后收到的流式片段数、当前是第几轮。
+data Pulse = Pulse
+  { lastLine :: IORef UTCTime
+  , chunks :: IORef Int
+  , turn :: IORef Int
+  }
+
+newPulse :: IO Pulse
+newPulse = Pulse <$> (newIORef =<< getCurrentTime) <*> newIORef 0 <*> newIORef 0
+
+-- | 写一行，并记下时刻。
+logLine :: Log -> Pulse -> (Log -> Text -> IO ()) -> Text -> IO ()
+logLine logger pulse level line = do
+  level logger line
+  writeIORef pulse.lastLine =<< getCurrentTime
+
+{- | 心跳：一分钟没有新的日志时写一行，说明模型是在生成（收到了流式片段），还是没有动静
+（排队、思考或重试；陆吾没有重试的事件，只能这样间接判断）。
+-}
+heartbeat :: Log -> Pulse -> IO ()
+heartbeat logger pulse = forever do
+  threadDelay 15_000_000
+  now <- getCurrentTime
+  last' <- readIORef pulse.lastLine
+  let quiet = round (diffUTCTime now last') :: Int
+  when (quiet >= 60) do
+    received <- atomicModifyIORef' pulse.chunks (0,)
+    round' <- readIORef pulse.turn
+    logLine logger pulse say $
+      "第 " <> tshow round' <> " 轮："
+        <> if received > 0
+          then "模型正在生成，过去 " <> tshow quiet <> " 秒收到 " <> tshow received <> " 段流式输出"
+          else "已经 " <> tshow quiet <> " 秒没有收到模型的输出（可能在排队、思考或重试）"
+
+logEvent :: Log -> Pulse -> L.AgentListener Void
+logEvent logger pulse event _ = case event of
+  L.TurnStart -> do
+    n <- atomicModifyIORef' pulse.turn (\k -> (k + 1, k + 1))
+    logLine logger pulse say ("第 " <> tshow n <> " 轮：请求模型")
+  L.MessageUpdate{} -> atomicModifyIORef' pulse.chunks (\k -> (k + 1, ()))
+  L.ToolExecutionStart _ tool arguments -> logLine logger pulse say ("调用 " <> tool <> "（" <> describeArguments arguments <> "）")
   L.ToolExecutionEnd _ tool result isError _
-    | isError -> say ("[" <> label <> "] " <> tool <> " 出错：" <> T.take 300 (AI.contentText " " result.content))
+    | isError -> logLine logger pulse warn (tool <> " 出错：" <> T.take 300 (AI.contentText " " result.content))
   L.TurnEnd message _ ->
-    say . T.concat $
-      [ "[" <> label <> "] 一轮结束：耗时 "
+    logLine logger pulse (if isJust message.errorMessage then warn else say) . T.concat $
+      [ "一轮结束：耗时 "
       , maybe "?" (\d -> tshow (d.milliseconds `div` 1000)) message.durationMs
       , " 秒，输入 " <> tshow (message.usage.input + message.usage.cacheRead)
       , "，输出 " <> tshow message.usage.output <> " 词元"
       , maybe "" (\problem -> "，模型出错：" <> T.take 200 problem) message.errorMessage
       ]
   _ -> pure ()
+
+{- | 工具参数写成“键=值”：文字原样（截到 60 个字），数组只写项数，对象只写字段数。
+-}
+describeArguments :: Value -> Text
+describeArguments = \case
+  Object fields -> T.intercalate "，" [Key.toText key <> "=" <> brief value | (key, value) <- KeyMap.toList fields]
+  value -> brief value
+ where
+  brief = \case
+    String text -> let cleaned = cleanText text in if T.length cleaned > 60 then T.take 60 cleaned <> "…" else cleaned
+    Array values -> tshow (length values) <> " 项"
+    Object fields -> tshow (KeyMap.size fields) <> " 个字段"
+    Number n -> T.pack (show n)
+    Bool b -> if b then "是" else "否"
+    Null -> "空"
 
 --------------------------------------------------------------------------------
 -- 工具
