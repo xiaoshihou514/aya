@@ -60,7 +60,7 @@ news_value = [
 
 [llm]
 primary_model = "local-proxy:anthropic/claude-opus-5-5"
-fallback_model = "local-proxy:cursor/grok-4.7"
+fallback_model = "local-proxy:gpt-5.6-luna"
 thinking_level = "xhigh"
 max_tokens = 24000
 timeout_ms = 300000
