@@ -1,0 +1,11 @@
+[Unit]
+Description=每天早上七点半出报
+
+[Timer]
+# 本机时区的每天 07:30
+OnCalendar=*-*-* 07:30:00
+# 到点时没开机，开机后补跑一次
+Persistent=true
+
+[Install]
+WantedBy=timers.target

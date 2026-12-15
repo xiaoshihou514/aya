@@ -101,54 +101,59 @@ cabal run aya -- render $D                                # 用 edition.json 重
 
 ### 定时出报
 
-程序本身不定时。每天早上七点半用 systemd 的用户定时器运行 `just today`，出报成功后打开最新一期：
+程序本身不定时。每天早上七点半由 systemd 的用户定时器运行 `just today`，出报成功后用 Chromium 打开最新一期。三个单元文件在 [`systemd/`](systemd/) 里：
 
-```ini
-# ~/.config/systemd/user/aya.service
-[Unit]
-Description=射命丸文：出一期《東亞視界》
-Wants=opencodex-proxy.service
-After=opencodex-proxy.service
-OnSuccess=aya-open.service
+| 文件 | 作用 |
+| --- | --- |
+| [`aya.timer`](systemd/aya.timer) | 定时器：每天 07:30 启动 `aya.service` |
+| [`aya.service`](systemd/aya.service) | 出报：在仓库目录里运行 `just today`，成功后启动 `aya-open.service` |
+| [`aya-open.service`](systemd/aya-open.service) | 打开报纸：运行 `just open`，等登录了桌面再打开最新一期 |
 
-[Service]
-Type=oneshot
-WorkingDirectory=%h/Playground/github/agent-hs/aya
-# systemd 不读 shell 的配置，要自己给出 just、cabal/ghc、typst、magick 所在的目录
-Environment=PATH=%h/.local/bin:%h/.ghcup/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/just today
-TimeoutStartSec=2h
-
-# ~/.config/systemd/user/aya-open.service
-[Unit]
-Description=射命丸文：登录桌面后打开最新一期《東亞視界》
-
-[Service]
-Type=simple
-WorkingDirectory=%h/Playground/github/agent-hs/aya
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/just open
-
-# ~/.config/systemd/user/aya.timer
-[Unit]
-Description=每天早上七点半出报
-
-[Timer]
-OnCalendar=*-*-* 07:30:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
+**安装**（需要 systemd 249 以上，`OnSuccess` 从这一版开始支持）：
 
 ```sh
+mkdir -p ~/.config/systemd/user
+cp systemd/aya.service systemd/aya-open.service systemd/aya.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now aya.timer
-systemctl --user start aya-open.service       # 现在就打开最新一期
-journalctl --user -u aya -u aya-open -f       # 看出报与打开的日志
+systemctl --user enable --now aya.timer       # 启用定时器；两个服务由定时器和 OnSuccess 启动，不用 enable
+loginctl enable-linger                        # 可选：没登录时用户实例也在运行，到点照样出报
 ```
 
-打开报纸放在单独的 `aya-open.service` 里，由 `OnSuccess` 在出报成功后启动，不写成 `aya.service` 的 `ExecStartPost`：oneshot 服务一结束，systemd 就清理它名下还在运行的进程（`setsid` 脱离不了控制组），浏览器刚启动就被关掉。`just open` 先等桌面会话起来（`graphical-session.target` 激活、用户实例里有了 `WAYLAND_DISPLAY`），所以开机后补跑、还没登录时也不要紧；再用 `systemd-run --user` 把 `just latest` 放进独立的单元，浏览器不随任何服务结束而关闭。
+改了 `systemd/` 里的文件后，重新 `cp` 并 `daemon-reload` 才生效。
+
+**装之前要核对的几处**（单元文件里的 `%h` 是用户的主目录）：
+
+| 设置 | 所在文件 | 含义与改法 |
+| --- | --- | --- |
+| `WorkingDirectory=%h/Playground/github/agent-hs/aya` | 两个服务 | 仓库所在的目录，`aya.toml`、`sources.json` 与 `out/` 都相对于它。仓库放在别处时两处都要改 |
+| `Environment=PATH=…` | 两个服务 | systemd 不读 shell 的配置，这里要包含 `just`、`cabal` 与 `ghc`（ghcup 装在 `~/.ghcup/bin`）、`typst`、`magick`、`chromium-browser` 所在的目录。用 `which` 查到的目录不在其中时补上 |
+| `ExecStart=%h/.local/bin/just …` | 两个服务 | `just` 的绝对路径，装在别处时改 |
+| `Wants=`、`After=opencodex-proxy.service` | `aya.service` | 出报前先拉起本机 10100 端口的反代（`aya.toml` 的 `[[llm.proxies]]`）。反代不是 systemd 用户服务、或者用的是白泽内置的提供商时，删掉这两行 |
+| `OnCalendar=*-*-* 07:30:00` | `aya.timer` | 出报时间，按本机时区。例如改成 `Mon..Fri 06:00` 就是工作日早上六点 |
+| `Persistent=true` | `aya.timer` | 到点时没开机，开机后补跑一次 |
+| `TimeoutStartSec=2h` | `aya.service` | 出报的时限。一期正常 20 分钟左右，主模型超时、换备用模型时会更久 |
+
+用内置提供商而不是反代时，密钥要交给服务：在 `aya.service` 的 `[Service]` 里加一行 `EnvironmentFile=%h/.config/aya.env`，文件里写 `GEMINI_API_KEY=…`，权限设成 600。
+
+浏览器写在 `justfile` 的 `latest` 里（`chromium-browser --new-window`），要换浏览器改那里。
+
+**常用操作**：
+
+```sh
+systemctl --user list-timers aya.timer        # 下次什么时候出报
+systemctl --user start aya.service            # 现在就出一期（约 20 分钟，成功后自动打开）
+systemctl --user start aya-open.service       # 只打开最新一期
+systemctl --user status aya aya-open          # 上一次的结果
+journalctl --user -u aya -u aya-open -f       # 出报与打开的日志；出报的日志也在 out/<日期>/run.log
+systemctl --user disable --now aya.timer      # 停用定时出报
+```
+
+**为什么打开报纸要单独一个服务**：`aya.service` 是 oneshot 服务，它一结束，systemd 就清理它名下还在运行的进程；浏览器写在它的 `ExecStartPost` 里、哪怕用了 `setsid`，也是刚启动就被关掉（`setsid` 脱离不了控制组）。所以改由 `OnSuccess` 在出报成功后启动 `aya-open.service`，它运行的 `just open` 做两件事：
+
+1. 等桌面会话起来：`graphical-session.target` 激活、用户实例的环境里有了 `WAYLAND_DISPLAY` 或 `DISPLAY`，每 15 秒查一次。开着机没登录、或者开机后由 `Persistent=true` 补跑时，报纸照样先出好，登录之后才打开。
+2. 用 `systemd-run --user` 把 `just latest` 放进独立的临时单元：浏览器用的是用户实例的环境（登录后带着图形会话的变量），也不随任何服务结束而关闭。
+
+`just today` 以非零状态退出时（例如配置读不了、找不到模型）不会打开报纸，原因看 `journalctl --user -u aya`。排版失败只在日志里标“失败”，程序照常结束，这时打开的是已有的最新一期，也就是上一期。
 
 ## 配置
 

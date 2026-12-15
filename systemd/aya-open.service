@@ -1,0 +1,10 @@
+[Unit]
+Description=射命丸文：登录桌面后打开最新一期《東亞視界》
+
+[Service]
+# 还没登录桌面时一直等着，所以不用 oneshot，也不设启动时限
+Type=simple
+WorkingDirectory=%h/Playground/github/agent-hs/aya
+# just 与 chromium-browser、systemd-run 所在的目录
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/just open
