@@ -59,7 +59,7 @@ news_value = [
 ################################################################################
 
 [llm]
-primary_model = "local-proxy:gpt-5.6-luna"
+primary_model = "local-proxy:anthropic/claude-opus-5-5"
 fallback_model = "local-proxy:cursor/grok-4.7"
 thinking_level = "xhigh"
 max_tokens = 24000
@@ -71,7 +71,11 @@ max_retries = 3
 id = "local-proxy"
 base_url = "http://127.0.0.1:10100/v1"
 context_window = 200000
-models = ["cursor/grok-4.7", { id = "gpt-5.6-luna", reasoning = true }]
+models = [
+  "cursor/grok-4.7",
+  { id = "gpt-5.6-luna", reasoning = true },
+  { id = "anthropic/claude-opus-5-5", reasoning = true },
+]
 
 ################################################################################
 # 分区：按地区采写。ring 为 outer 的分区负责全部外围源。

@@ -107,7 +107,7 @@ cabal run aya -- render $D                                # 用 edition.json 重
 
 | 键 | 含义 |
 | --- | --- |
-| `llm.primary_model`、`llm.fallback_model` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:gpt-5.6-luna`（思考强度 xhigh）与 `local-proxy:cursor/grok-4.7`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
+| `llm.primary_model`、`llm.fallback_model` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:anthropic/claude-opus-5-5`（思考强度 xhigh）与 `local-proxy:cursor/grok-4.7`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
 | `[[llm.proxies]]` | OpenAI 兼容的反代：`id`、`base_url`（含 `/v1`）、`api_key_env`（不设置时不发送密钥）、`models`、`context_window`。`models` 的每一项可以只写编号，也可以写成 `{ id = …, reasoning = true }`，支持推理的模型按思考强度发送 `reasoning_effort` |
 | `llm.thinking_level` | 推理模型的思考强度：`minimal`、`low`、`medium`、`high`、`xhigh` |
 | `llm.max_tokens`、`llm.timeout_ms`、`llm.max_retries` | 每次请求的输出上限、超时与重试 |
