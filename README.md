@@ -69,7 +69,7 @@
 4. 分栏：先按实测高度贪心分配，再反复移动、交换稿件，使各栏“加高配图也填不满的空余”之和最小。
 5. 撑满：各栏撑到同一高度，剩余空间先分给本栏的配图加高（裁切比例随之变化，最多到栏宽的 0.9 倍），还剩下的平均分到稿件间隔。版面头条有配图时，正文两栏、图片占第三栏，与正文等高。
 
-换字体或版式只需改模板，数据来自出版目录的 `paper.json`；模板目录里的图片会一并复制过去。`aya render 目录` 用目录里的 `edition.json` 重新取图、排版，不调用模型。
+换字体或版式只需改模板，数据来自出版目录的 `paper.json`。模板目录里的图片（报头的图标 `icon.png`，透明底）不复制进出版目录：排版时把 Typst 的根目录放宽到出版目录与模板目录共同的上级目录，用 `--input assets=…` 告诉模板到哪里找。`aya render 目录` 用目录里的 `edition.json` 重新取图、排版，不调用模型。
 
 ## 用法
 
@@ -223,6 +223,6 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 - `edition.base.json`：主编交版后的基础信息；`edition.<步骤>.json`：流水线每一步之后的基础信息；`edition.json`：最终的基础信息（含配图）；
 - `step.<步骤>.json`：流水线每一步的记录，例如深度报道的检索与细读记录、语言编辑的改稿清单与依据；
 - `images/`：从原文网页取到的配图；
-- `paper.json`、`paper.typ`：排版用的数据与 Typst 源码，可以直接 `typst compile paper.typ` 重新编译；
+- `paper.json`、`paper.typ`：排版用的数据与 Typst 源码。图标在模板目录里，重新编译要放宽根目录：在 `out/<日期>/` 里运行 `typst compile --root ../.. paper.typ report.pdf`（模板默认到 `../../templates` 找图标；输出目录在别处时再加 `--input assets=/以根目录为起点的模板目录`）；
 - `report.pdf`、`report.md`：报纸版与 Markdown 版；
 - `run.log`：运行日志。

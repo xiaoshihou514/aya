@@ -9,6 +9,12 @@
 
 #let data = json("paper.json")
 
+// 模板目录里的图片（报头的图标）不复制进出版目录。aya 排版时用 --input assets=… 给出模板目录
+// （以 --root 为根的绝对路径）；直接在 out/<日期>/ 里编译时按默认的相对位置找，
+// 要加 --root ../..，Typst 才读得到出版目录之外的文件。
+#let assets = sys.inputs.at("assets", default: "../../templates")
+#let icon = assets + "/icon.png"
+
 // Typst 0.14 不支持可变字体，这里只用静态字体：思源宋体 CN（Typst 里叫 Source Han Serif）
 // 作正文与标题，微软雅黑作版名、栏名等标签，霞鹜文楷作评论；思源等宽 K 兜底韩文。
 #let serif = ("Source Han Serif", "Source Han Mono K")
@@ -68,7 +74,7 @@
     columns: (auto, 1fr, auto),
     column-gutter: 5mm,
     align: (left + horizon, left + horizon, right + bottom),
-    image("icon.png", height: 34mm),
+    image(icon, height: 34mm),
     text(font: serif, weight: 900, size: 86pt, fill: red, tracking: 0.06em, data.masthead),
     {
       set text(font: sans, size: 9pt, fill: muted)
@@ -262,7 +268,7 @@
   balanced-columns(3, {
     for p in o.paragraphs { par(p) }
     align(right, if o.byline == data.editor {
-      grid(columns: 2, column-gutter: 2mm, align: horizon, text(weight: "bold", o.byline), image("icon.png", height: 10mm))
+      grid(columns: 2, column-gutter: 2mm, align: horizon, text(weight: "bold", o.byline), image(icon, height: 10mm))
     } else {
       text(weight: "bold", o.byline)
     })
