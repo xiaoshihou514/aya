@@ -3,7 +3,7 @@
 {- | 一期报纸的基础信息：主编交版之后，全部内容都放进 'Edition'，流水线的各步只读写它。
 
 * 'Article' 是版面上的一篇稿件，自带全部来源（媒体名、原标题、链接），不再依赖分区稿件与条目编号；
-* 'Section' 是一个新闻版面，'Opinion' 是评论，'Feature' 是单独占一版的深度报道；
+* 'Section' 是一个新闻版面，'Opinion' 是评论（本报评论与短评，合起来占一版），'Feature' 是单独占一版的深度报道；
 * 'colophon' 是“本期说明”，各步骤把自己的模型、用量与问题记录追加进去。
 
 由主编的编排生成基础信息见 "Aya.Assemble"。'Edition' 以 JSON 存盘（@edition.base.json@、@edition.json@ 等），可以单独重跑某一步或重新排版。
@@ -103,12 +103,14 @@ data Section = Section
   }
   deriving stock (Show, Generic)
 
--- | 一篇评论。
+-- | 一篇评论：本报评论（“东亚时评”）或配某篇稿件的短评。
 data Opinion = Opinion
   { column :: Text
   , title :: Text
   , byline :: Text
   , paragraphs :: [Text]
+  , subject :: Maybe Text
+  -- ^ 短评所评稿件的编号；本报评论没有。
   }
   deriving stock (Show, Generic)
 

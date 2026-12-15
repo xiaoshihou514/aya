@@ -1,7 +1,7 @@
 {- | 成品报纸：把基础信息（'Edition'）编成版面，交给排版，并输出 Markdown。
 
 排版用的 @paper.json@ 是这里的 'Paper' 直接编码而来，见 "Aya.Typst"。新闻版的消息与简讯分开列出；
-深度报道单独占一版，按配置插在指定的版次。
+评论（本报评论与短评）合成一版，深度报道单独占一版，都按配置插在指定的版次。
 -}
 module Aya.Paper (
   Paper (..),
@@ -20,7 +20,7 @@ import Data.Text qualified as T
 import Data.Time
 import GHC.Generics (Generic)
 
--- | 一版：新闻版或深度报道版。
+-- | 一版：新闻版、评论版或深度报道版。
 data PaperPage
   = NewsPage
       { number :: Int
@@ -30,6 +30,12 @@ data PaperPage
       , briefs :: [Article]
       , reserve :: [Article]
       -- ^ 候补简讯，排版时在排得下的前提下补进简讯栏。
+      }
+  | OpinionPage
+      { number :: Int
+      , board :: Text
+      , opinions :: [Opinion]
+      -- ^ 第一篇是本报评论，其余是短评。
       }
   | FeaturePage
       { number :: Int
@@ -42,6 +48,8 @@ instance ToJSON PaperPage where
   toJSON = \case
     NewsPage{number, board, stories, briefs, reserve} ->
       object ["kind" .= ("news" :: Text), "number" .= number, "board" .= board, "stories" .= stories, "briefs" .= briefs, "reserve" .= reserve]
+    OpinionPage{number, board, opinions} ->
+      object ["kind" .= ("opinion" :: Text), "number" .= number, "board" .= board, "opinions" .= opinions]
     FeaturePage{number, board, feature} ->
       object ["kind" .= ("feature" :: Text), "number" .= number, "board" .= board, "feature" .= feature]
 
@@ -60,15 +68,17 @@ data Paper = Paper
 instance ToJSON Paper where
   toJSON = genericToJSON snakeOptions
 
--- | 编版：新闻版按版次，深度报道插在配置的版次（至少是第二版），然后统一编号。
-paperOf :: Text -> Text -> Text -> [Text] -> Edition -> Paper
-paperOf masthead subtitle editor extraColophon edition =
+{- | 编版：新闻版按版次；评论版（有短评时；只有一篇本报评论就排在头版底部）与深度报道各占一版，插在配置的版次（至少是第二版），
+然后统一编号。@opinionBoard@、@opinionPage@ 是评论版的版名与版次。
+-}
+paperOf :: Text -> Text -> Text -> [Text] -> Text -> Int -> Edition -> Paper
+paperOf masthead subtitle editor extraColophon opinionBoard opinionPage edition =
   Paper
     { masthead
     , subtitle
     , dateText = longDate edition.day
     , editor
-    , pages = zipWith renumber [1 ..] (insertFeatures news (sortOn (.page) edition.features))
+    , pages = zipWith renumber [1 ..] (foldl insert news (sortOn fst special))
     , opinions = edition.opinions
     , colophon = edition.colophon <> extraColophon
     }
@@ -78,12 +88,16 @@ paperOf masthead subtitle editor extraColophon edition =
     | s <- edition.sections
     , let (briefs, stories) = partition isBrief s.articles
     ]
-  insertFeatures pages [] = pages
-  insertFeatures pages (f : rest) =
-    let (before, after) = splitAt (max 1 (f.page - 1)) pages
-     in insertFeatures (before <> [FeaturePage{number = 0, board = f.board, feature = f}] <> after) rest
+  -- 要插进新闻版之间的版面与它们的版次；版次小的先插，后插的位置才对。
+  special =
+    [(opinionPage, OpinionPage{number = 0, board = opinionBoard, opinions = edition.opinions}) | length edition.opinions > 1]
+      <> [(f.page, FeaturePage{number = 0, board = f.board, feature = f}) | f <- edition.features]
+  insert pages (position, page) =
+    let (before, after) = splitAt (max 1 (position - 1)) pages
+     in before <> [page] <> after
   renumber n = \case
     page@NewsPage{} -> page{number = n}
+    page@OpinionPage{} -> page{number = n}
     page@FeaturePage{} -> page{number = n}
 
 -- | Markdown 版。
@@ -96,7 +110,6 @@ renderMarkdown paper =
     , ""
     ]
       <> concatMap page paper.pages
-      <> concatMap opinion paper.opinions
       <> ["---", "", "### 本期说明", ""]
       <> map ("- " <>) paper.colophon
  where
@@ -105,6 +118,7 @@ renderMarkdown paper =
       ["## 第" <> tshow number <> "版 · " <> board, ""]
         <> concatMap story stories
         <> (if null briefs then [] else ["### 简讯", ""] <> concatMap brief briefs)
+    OpinionPage{number, board, opinions} -> ["## 第" <> tshow number <> "版 · " <> board, ""] <> concatMap opinion opinions
     FeaturePage{number, board, feature} -> ["## 第" <> tshow number <> "版 · " <> board, ""] <> featureLines feature
   story s =
     maybe [] (\k -> ["*" <> k <> "*"]) s.kicker
@@ -133,7 +147,19 @@ renderMarkdown paper =
       <> ["#### 参考材料", ""]
       <> ["- " <> c.media <> "：" <> link c <> (if T.null c.note then "" else "（" <> c.note <> "）") | c <- f.sources]
       <> [""]
-  opinion o = ["## " <> o.column <> "｜" <> o.title, ""] <> concatMap (\p -> [p, ""]) o.paragraphs <> ["——" <> o.byline, ""]
+  opinion o =
+    ["### " <> o.column <> "｜" <> o.title, ""]
+      <> ["*评" <> where' <> "《" <> a.headline <> "》*" | Just identifier <- [o.subject], (where', a) <- take 1 (located identifier)]
+      <> [""]
+      <> concatMap (\p -> [p, ""]) o.paragraphs
+      <> ["——" <> o.byline, ""]
+  -- 一篇稿件在第几版。
+  located identifier =
+    [ ("第" <> tshow number <> "版", a)
+    | NewsPage{number, stories, briefs} <- paper.pages
+    , a <- stories <> briefs
+    , a.articleId == identifier
+    ]
   link c = "[" <> escape c.title <> "](" <> c.url <> ")"
   escape = T.replace "[" "［" . T.replace "]" "］"
 

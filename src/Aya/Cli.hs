@@ -336,7 +336,7 @@ publish ses config directory illustrated = do
   writeJson (directory </> "edition.json") illustrated
   finishedAt <- getCurrentTime
   let stamp = "出版时间：" <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M" (utcToLocalTime (hoursToTimeZone 8) finishedAt)) <> "（东八区）。"
-      paper = paperOf "東亞視界" "幻想乡新闻社 出版" "射命丸文" [stamp] illustrated
+      paper = paperOf "東亞視界" "幻想乡新闻社 出版" "射命丸文" [stamp] config.ideology.board config.ideology.page illustrated
       markdownPath = directory </> "report.md"
   TIO.writeFile markdownPath (renderMarkdown paper)
   say logger ("日报已写入 " <> T.pack markdownPath)

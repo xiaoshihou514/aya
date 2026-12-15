@@ -1,6 +1,6 @@
 // 《東亞視界》的版式。数据来自同目录的 paper.json，由 aya 生成。
 // 稿件文字一律以字符串形式放进版面，不当作 Typst 标记解析。
-// 版面分两种：新闻版（kind 为 news）与深度报道版（kind 为 feature）。
+// 版面分三种：新闻版（kind 为 news）、评论版（kind 为 opinion）与深度报道版（kind 为 feature）。
 //
 // 可读性的取舍：内页三栏、行距放宽；每一版在 10.5 到 8.6 磅之间取排得进一页的最大正文字号，
 // 8.6 磅、只留头条配图仍排不下时，从最后一篇起把消息改作简讯（栏内至少留两篇）。字号到上限仍有空余时，从本版的候补简讯里补进简讯栏；
@@ -220,8 +220,11 @@
   h(0.6em)
   b.lead
   if b.sources.len() > 0 {
+    // 来源最多列三家：由消息改作简讯的稿件可能有十来家来源，全列出来比正文还长。
+    let names = b.sources.map(x => x.media)
+    let listed = if names.len() > 3 { names.slice(0, 3).join("、") + "等 " + str(names.len()) + " 家" } else { names.join("、") }
     h(0.4em)
-    text(size: 0.8em, fill: muted, "（" + b.sources.map(x => x.media).join("、") + "）")
+    text(size: 0.8em, fill: muted, "（" + listed + "）")
   }
 })
 
@@ -248,6 +251,10 @@
     par(text(font: sans, weight: "bold", size: 9.5pt, fill: red, "第" + str(p.number) + "版　" + p.board))
     if p.kind == "feature" {
       par(text(size: 9.5pt, p.feature.headline))
+    } else if p.kind == "opinion" {
+      for o in p.opinions.slice(0, calc.min(3, p.opinions.len())) {
+        par(text(size: 9.5pt, o.title))
+      }
     } else {
       for s in p.stories.slice(0, calc.min(3, p.stories.len())) {
         par(text(size: 9.5pt, s.headline))
@@ -256,7 +263,8 @@
   }
 })
 
-// 评论：头版底部通栏，栏目名与标题在上，正文平衡地分成三栏，末尾署名；主编署名的配头像。
+// 头版底部的本报评论：通栏，栏目名与标题在上，正文平衡地分成三栏，末尾署名；主编署名的配头像。
+// 只在没有评论版时用（没有短评、评论只有一篇时不单独设版）。
 #let commentary-box(o) = block(width: 100%, breakable: true, fill: tint, inset: (x: 12pt, y: 10pt), above: 1.4em, stroke: (top: 2pt + red), {
   set par(first-line-indent: 0pt)
   label-text(o.column, size: 1.2em)
@@ -287,9 +295,17 @@
 // ---------------------------------------------------------------------------
 // 动态排版
 //
-// 每一栏是一个“可伸缩”的列：先按配图的基本高度量出每篇稿件的实际高度，按高度把稿件分到各栏；
-// 再把各栏撑到同一个目标高度：栏内剩余的空间先分给配图加高（裁切比例变化），还剩下的
-// 平均分到稿件之间的间隔里。这样三栏底部齐平，版面不留大片空白。
+// 栏内的稿件有两种排法：
+//
+// · 整篇排（首选）：一篇稿件整篇放在一栏里。先按配图的基本高度量出每篇稿件的实际高度，
+//   按高度把稿件分到各栏。
+// · 接排：整篇排不下、或要拿掉过半的配图才排得下时，改成报纸常见的接排——稿件按先后一篇接一篇
+//   地流过各栏，一栏排不完的在下一栏接着排。稿件拆成“单元”（开头、主体各段、来源），单元不拆开。
+//   整篇排时一栏只能放整数篇，四篇长稿分到三栏必有一栏放两篇，栏高由它决定，另外两栏大片留白；
+//   接排没有这个问题。
+//
+// 两种排法都把各栏撑到同一个目标高度：栏内剩余的空间先分给配图加高（裁切比例变化），
+// 还剩下的分到稿件之间的间隔里。这样三栏底部齐平，版面不留大片空白。
 // ---------------------------------------------------------------------------
 
 #let divider-gap = 0.9em
@@ -297,12 +313,14 @@
 // 在指定正文字号下的内容。测量必须把字号写在被测内容里面。
 #let at-size(size, body) = { set text(size: size); body }
 
-// 一项栏内内容：实际高度（磅）、可加高的余量（磅）、按加高量生成内容的函数。
+// 栏内的一项内容：height 是实际高度（磅），grow 是可加高的余量（磅），make 按加高量生成内容。
+// sep 是它不在栏顶时与上一项之间的间隔："story" 表示稿件之间的分隔线，数字表示同一篇稿件里
+// 相邻单元的间距（磅）。
 #let story-entry(s, head-size, width, size, ratio) = {
   let img = opt(s, "image")
   if img == none or ratio == 0 {
     let body = at-size(size, story(s, size: head-size))
-    (height: measure(block(width: width, body)).height / 1pt, grow: 0, make: _ => body)
+    (height: measure(block(width: width, body)).height / 1pt, grow: 0, make: _ => body, sep: "story")
   } else {
     let natural = width * img.height / img.width
     let base = calc.min(natural, width * ratio)
@@ -311,13 +329,63 @@
       height: measure(block(width: width, at-size(size, story(s, size: head-size, img-h: base)))).height / 1pt,
       grow: calc.max(0pt, ceiling - base) / 1pt,
       make: add => at-size(size, story(s, size: head-size, img-h: base + add * 1pt)),
+      sep: "story",
     )
   }
 }
 
 #let fixed-entry(body, width, size) = {
   let sized = at-size(size, body)
-  (height: measure(block(width: width, sized)).height / 1pt, grow: 0, make: _ => sized)
+  (height: measure(block(width: width, sized)).height / 1pt, grow: 0, make: _ => sized, sep: "story")
+}
+
+// 接排用的单元：开头（标题、配图、编者按、电头与导语）是一个单元，主体各段、背景、来源各一个。
+// 每个单元包成不可拆、上下间距为零的块，单元之间的间距由排版显式给出，栏高才能准确地加出来。
+// gap 是与上一单元的间距，以字号为单位；开头没有（它的上面是稿件之间的分隔线）。
+#let unit-block(body) = block(width: 100%, above: 0pt, below: 0pt, breakable: false, body)
+
+#let story-units(s, head-size) = {
+  let units = ((
+    gap: none,
+    make: img-h => unit-block({
+      head(s, head-size)
+      v(0.5em)
+      let img = opt(s, "image")
+      if img != none and img-h != none { figure-block(img, img-h) }
+      let note = opt(s, "editor_note")
+      if note != none { editor-note(note) }
+      par({
+        text(weight: "bold", "本报" + s.dateline + "综合电")
+        h(0.5em)
+        s.lead
+      })
+    }),
+  ),)
+  let background = opt(s, "background")
+  for p in s.body + (if background != none { (background,) } else { () }) {
+    units.push((gap: 0.82, make: _ => unit-block(par(p))))
+  }
+  if s.sources.len() > 0 { units.push((gap: 0.75, make: _ => unit-block(source-notes(s)))) }
+  units
+}
+
+// 一栏的内容。stretch 为真时间隔可以拉伸：稿件之间的分隔线两侧拉得多，同一篇里的段距只拉一点。
+#let column-body(col, share, stretch) = {
+  for (i, e) in col.enumerate() {
+    if i > 0 {
+      if e.sep == "story" {
+        v(divider-gap)
+        if stretch { v(1fr) }
+        line(length: 100%, stroke: hairline)
+        if stretch { v(1fr) }
+        v(divider-gap)
+      } else {
+        v(e.sep * 1pt)
+        if stretch { v(0.12fr) }
+      }
+    }
+    (e.make)(calc.min(e.grow, share))
+  }
 }
 
 // 一种分栏方案下各栏的高度与可伸缩余量。预置项（头版导读）固定在最后一栏的顶端。
@@ -348,7 +416,7 @@
   cost + 0.001 * calc.max(..stats.heights)
 }
 
-// 分栏：先按高度贪心放进最短的一栏，再反复尝试移动一篇或交换两篇，直到代价不再下降。
+// 整篇排的分栏：先按高度贪心放进最短的一栏，再反复尝试移动一篇或交换两篇，直到代价不再下降。
 // 栏内保持原来的先后顺序。
 #let arrange(entries, n, gap, target, seed: none) = {
   let k = entries.len()
@@ -398,34 +466,105 @@
   (cols: cols, heights: stats.heights)
 }
 
-// 各栏的计划：栏宽 = 版宽 / 栏数 − 栏间距。
+// 分隔线连同两侧间隔的高度（磅）。
+#let divider-height(width, size) = measure(block(width: width, at-size(size, {
+  v(divider-gap)
+  line(length: 100%, stroke: hairline)
+  v(divider-gap)
+}))).height / 1pt
+
+// 整篇排的计划：栏宽 = 版宽 / 栏数 − 栏间距。
 #let plan-columns(parts, n, region-width, size, ratio, keep, target) = {
   let width = region-width / n - gutter
-  let gap = measure(block(width: width, at-size(size, { v(divider-gap); line(length: 100%, stroke: hairline); v(divider-gap) }))).height / 1pt
+  let gap = divider-height(width, size)
   let seed = if parts.seed == none { none } else { fixed-entry(parts.seed, width, size) }
   let entries = parts.stories.enumerate().map(((i, s)) => story-entry(s, parts.head-size, width, size, if i < keep { ratio } else { 0 }))
   let plan = arrange(entries, n, gap, target, seed: seed)
   (cols: plan.cols, heights: plan.heights, natural: calc.max(0, ..plan.heights))
 }
 
-// 按目标高度排出各栏：先加高配图，余下的平均分到稿件间隔。
+// 接排时在栏高 cap 之内把各项依次排进各栏：一栏放不下就换到下一栏；栏数不够时返回 none。
+// starts 是各栏已经占用的高度（最后一栏顶端的导读）。
+#let fill-columns(entries, n, gap, cap, starts) = {
+  let cols = range(n).map(_ => ())
+  let heights = starts
+  let c = 0
+  for e in entries {
+    let placed = false
+    while not placed {
+      let empty = cols.at(c).len() == 0
+      let before = if empty { if heights.at(c) > 0 { gap } else { 0 } } else if e.sep == "story" { gap } else { e.sep }
+      if heights.at(c) + before + e.height <= cap {
+        cols.at(c).push(e)
+        heights.at(c) += before + e.height
+        placed = true
+      } else if c < n - 1 {
+        c += 1
+      } else {
+        return none
+      }
+    }
+  }
+  cols
+}
+
+// 接排的计划：各项依次流过各栏，取排得下的最小栏高，三栏就大致一样高。
+#let plan-flow(parts, n, region-width, size, ratio, keep) = {
+  let width = region-width / n - gutter
+  let height-of(body) = measure(block(width: width, body)).height / 1pt
+  let gap = divider-height(width, size)
+  let em = size / 1pt
+  let seed = if parts.seed == none { none } else { fixed-entry(parts.seed, width, size) }
+  let entries = ()
+  for (i, s) in parts.stories.enumerate() {
+    let img = opt(s, "image")
+    let r = if i < keep { ratio } else { 0 }
+    let base = if img == none or r == 0 { none } else { calc.min(width * img.height / img.width, width * r) }
+    for u in story-units(s, parts.head-size) {
+      if u.gap == none {
+        entries.push((
+          height: height-of(at-size(size, (u.make)(base))),
+          grow: if base == none { 0 } else { calc.max(0pt, width * 0.9 - base) / 1pt },
+          make: add => at-size(size, (u.make)(if base == none { none } else { base + add * 1pt })),
+          sep: "story",
+        ))
+      } else {
+        let body = at-size(size, (u.make)(none))
+        entries.push((height: height-of(body), grow: 0, make: _ => body, sep: u.gap * em))
+      }
+    }
+  }
+  let starts = range(n).map(c => if seed != none and c == n - 1 { seed.height } else { 0 })
+  // 二分找排得下的最小栏高：下界是放不下的，上界是全部排进一栏的高度。
+  let low = 0
+  let high = calc.max(..starts) + entries.map(e => e.height + gap).sum(default: 0) + 1
+  while high - low > 1 {
+    let mid = (low + high) / 2
+    if fill-columns(entries, n, gap, mid, starts) == none { low = mid } else { high = mid }
+  }
+  let filled = fill-columns(entries, n, gap, high, starts)
+  // 导读排在最后一栏的顶端；它下面的第一项与它之间画分隔线。
+  let cols = filled.enumerate().map(((c, col)) => {
+    if seed != none and c == n - 1 and col.len() > 0 {
+      let first = col.first()
+      first.sep = "story"
+      (seed, first) + col.slice(1)
+    } else if seed != none and c == n - 1 {
+      (seed,)
+    } else { col }
+  })
+  // 各栏的高度按排出来的内容实测，不靠估算。
+  let heights = cols.map(col => if col.len() == 0 { 0 } else { height-of(at-size(size, column-body(col, 0, false))) })
+  (cols: cols, heights: heights, natural: calc.max(0, ..heights))
+}
+
+// 按目标高度排出各栏：先加高配图，余下的分到间隔里。
 #let render-columns(plan, target, size) = {
   let cells = plan.cols.zip(plan.heights).map(((col, height)) => {
     let spare = calc.max(0, target - height)
     let growable = col.filter(e => e.grow > 0)
     let share = if growable.len() > 0 { spare / growable.len() } else { 0 }
-    block(height: target * 1pt, width: 100%, at-size(size, {
-      for (i, e) in col.enumerate() {
-        (e.make)(calc.min(e.grow, share))
-        if i < col.len() - 1 {
-          v(divider-gap)
-          v(1fr)
-          line(length: 100%, stroke: hairline)
-          v(1fr)
-          v(divider-gap)
-        }
-      }
-    }))
+    block(height: target * 1pt, width: 100%, at-size(size, column-body(col, share, true)))
   })
   grid(
     columns: (1fr,) * cells.len(),
@@ -436,7 +575,8 @@
   )
 }
 
-// 一版的组成：栏上方（报头、版面头条）、栏内稿件、栏下方（评论、简讯、本期说明）。
+// 一版的组成：栏上方（报头、版面头条）、栏内稿件、栏下方（简讯、本期说明）。
+// 评论另有一版；没有评论版时，本报评论排在头版底部。
 #let page-parts(p, extra, lead-image: true) = {
   let stories = p.stories
   let rest = stories.slice(calc.min(1, stories.len()))
@@ -447,7 +587,9 @@
       head-size: 1.7em,
       seed: if p.at("index", default: true) { index-box } else { none },
       bottom: block(width: 100%, inset: (top: 1em), {
-        for o in data.opinions.slice(0, calc.min(1, data.opinions.len())) { commentary-box(o) }
+        if not data.pages.any(q => q.kind == "opinion") {
+          for o in data.opinions.slice(0, calc.min(1, data.opinions.len())) { commentary-box(o) }
+        }
         briefs-block(p.briefs + extra, 3)
       }),
     )
@@ -457,7 +599,10 @@
       stories: rest,
       head-size: 1.6em,
       seed: none,
-      bottom: block(width: 100%, inset: (top: 1em), { briefs-block(p.briefs + extra, 3); if p.number == data.pages.len() { colophon } }),
+      bottom: block(width: 100%, inset: (top: 1em), {
+        briefs-block(p.briefs + extra, 3)
+        if p.number == data.pages.len() { colophon }
+      }),
     )
   }
 }
@@ -489,59 +634,80 @@
 #let render-page(page) = {
   [#metadata((board: page.board, number: page.number)) <board>]
   layout(region => {
-    // 在给定字号与补入的简讯下，量出栏上方、栏下方与各栏的自然高度。
     let limit = region.height / 1pt - 2
-    let measure-with(p, size, extra, config) = {
+    let smallest = body-sizes.last()
+    // 在给定的版面内容、字号、补入的简讯与排法下，量出栏上方、栏下方与各栏的高度。
+    // config：ratio 是栏内配图的基本高度（栏宽的倍数），前 keep 篇留配图，lead 是版面头条留不留配图，
+    // flow 为真时接排。
+    let measure-page(p, size, extra, config) = {
       let parts = page-parts(p, extra, lead-image: config.lead)
       let top = measure(block(width: region.width, at-size(size, parts.top))).height / 1pt
       let bottom = measure(block(width: region.width, at-size(size, parts.bottom))).height / 1pt
-      let plan = plan-columns(parts, 3, region.width, size, config.ratio, config.keep, limit - top - bottom)
-      top + bottom + plan.natural
-    }
-    // 零、只留版面头条的配图、用最小字号仍排不下时，从最后一篇起把消息改作简讯，直到排得下；
-    // 栏内至少留两篇，免得空出一栏。
-    let n0 = page.stories.len()
-    let most = calc.max(0, n0 - 3)
-    // 仍排不下时去掉头版的导读。
-    let variant(k, index) = { let q = demote(page, k); q.insert("index", index); q }
-    let fits-bare(k, lead, index) = measure-with(variant(k, index), body-sizes.last(), (), (ratio: 0, keep: 0, lead: lead)) <= limit
-    let choice = none
-    for (lead, index) in ((true, true), (false, true), (true, false), (false, false)) {
-      if choice == none {
-        let k = range(0, most + 1).find(k => fits-bare(k, lead, index))
-        if k != none { choice = (k: k, index: index) }
+      let plan = if config.flow {
+        plan-flow(parts, 3, region.width, size, config.ratio, config.keep)
+      } else {
+        plan-columns(parts, 3, region.width, size, config.ratio, config.keep, limit - top - bottom)
       }
-    }
-    if choice == none { choice = (k: most, index: false) }
-    let k = choice.k
-    let p = variant(k, choice.index)
-    let measure-page(size, extra, config) = {
-      let parts = page-parts(p, extra, lead-image: config.lead)
-      let top = measure(block(width: region.width, at-size(size, parts.top))).height / 1pt
-      let bottom = measure(block(width: region.width, at-size(size, parts.bottom))).height / 1pt
-      let plan = plan-columns(parts, 3, region.width, size, config.ratio, config.keep, limit - top - bottom)
       (parts: parts, top: top, bottom: bottom, plan: plan, total: top + bottom + plan.natural)
     }
-    let reserve = p.at("reserve", default: ())
-    // 零、配图的退让顺序：先依次缩小栏内配图（0.62、0.5、0.4 倍栏宽），再从最次要的稿件起逐篇拿掉，
-    // 最后拿掉版面头条的配图。取第一个能让正文排到 9.4 磅以上的方案。
-    let n = p.stories.len()
-    let configs = (
-      (0.62, 0.5, 0.4).map(r => (ratio: r, keep: n, lead: true))
-        + range(n - 1, -1, step: -1).map(k => (ratio: 0.4, keep: k, lead: true))
-        + ((ratio: 0, keep: 0, lead: false),)
-    )
-    // 版面头条的配图比字号重要：9.4 磅排不下时，允许正文降到 8.6 磅以保住它。
-    let config = configs.find(c => measure-page(9.4pt, (), c).total <= limit)
-    if config == none or not config.lead {
-      let keeping = configs.filter(c => c.lead).find(c => measure-page(body-sizes.last(), (), c).total <= limit)
-      if keeping != none { config = keeping }
+    let variant(k, index) = { let q = demote(page, k); q.insert("index", index); q }
+    // 配图的退让顺序：先依次缩小栏内配图（0.62、0.5、0.4 倍栏宽），再从最次要的稿件起逐篇拿掉，
+    // 最后拿掉版面头条的配图。
+    let configs-of(p, flow) = {
+      let n = p.stories.len()
+      (
+        (0.62, 0.5, 0.4).map(r => (ratio: r, keep: n, lead: true, flow: flow))
+          + range(n - 1, -1, step: -1).map(k => (ratio: 0.4, keep: k, lead: true, flow: flow))
+          + ((ratio: 0, keep: 0, lead: false, flow: flow),)
+      )
     }
-    if config == none { config = configs.last() }
-    let fits(size, extra) = measure-page(size, extra, config).total <= limit
+    // 取第一个能让正文排到 9.4 磅以上的配图方案；版面头条的配图比字号重要：9.4 磅排不下时，
+    // 允许正文降到最小字号以保住它。都不行时返回 none。
+    let pick(p, flow) = {
+      let configs = configs-of(p, flow)
+      let config = configs.find(c => measure-page(p, 9.4pt, (), c).total <= limit)
+      if config == none or not config.lead {
+        let keeping = configs.filter(c => c.lead).find(c => measure-page(p, smallest, (), c).total <= limit)
+        if keeping != none { config = keeping }
+      }
+      if config == none and measure-page(p, smallest, (), configs.last()).total <= limit { config = configs.last() }
+      config
+    }
+    // 零、定排法。整篇排要栏内至少有三项（不然空出一栏），并且 9.4 磅下不用拿掉过半的配图；
+    // 否则接排。接排仍排不下时依次退让：去掉头版的导读，再从最后一篇起把消息改作简讯
+    // （栏内至少留一篇）。
+    let whole = variant(0, true)
+    let columns-items = whole.stories.len() - 1 + (if page.number == 1 { 1 } else { 0 })
+    let p = whole
+    let config = none
+    if columns-items >= 3 {
+      let found = configs-of(whole, false).find(c => measure-page(whole, 9.4pt, (), c).total <= limit)
+      if found != none and found.lead and found.keep * 2 >= whole.stories.len() { config = found }
+    }
+    let demoted = 0
+    if config == none {
+      let most = calc.max(0, page.stories.len() - 2)
+      for k in range(0, most + 1) {
+        for index in (true, false) {
+          if config == none and (index or page.number == 1) {
+            let q = variant(k, index)
+            let found = pick(q, true)
+            if found != none { p = q; config = found; demoted = k }
+          }
+        }
+      }
+      // 怎么都排不下：能改的都改作简讯，接排，续到下一页。
+      if config == none {
+        p = variant(most, false)
+        demoted = most
+        config = configs-of(p, true).last()
+      }
+    }
+    let reserve = p.at("reserve", default: ())
+    let fits(size, extra) = measure-page(p, size, extra, config).total <= limit
     // 一、正文取 10.5 到 8.6 磅之间排得下的最大字号。
     let chosen = largest-fitting(body-sizes, s => fits(s, ()))
-    let size = if chosen == none { body-sizes.last() } else { chosen }
+    let size = if chosen == none { smallest } else { chosen }
     // 二、字号到上限仍有空余时，补进尽量多的候补简讯。
     let count = 0
     if chosen == body-sizes.first() and reserve.len() > 0 {
@@ -555,7 +721,7 @@
       if larger != none { size = larger }
     }
     // 四、按选定的字号排版，各栏撑满剩下的高度。
-    let m = measure-page(size, extra, config)
+    let m = measure-page(p, size, extra, config)
     let target = calc.max(m.plan.natural, limit - m.top - m.bottom)
     // 三块用 stack 无间距地叠起来，与分别测量的高度一致。
     stack(
@@ -565,7 +731,104 @@
       if m.plan.cols.any(c => c.len() > 0) { render-columns(m.plan, target, size) },
       block(width: 100%, at-size(size, m.parts.bottom)),
     )
-    [#metadata((board: p.board, size: repr(size), ratio: config.ratio, keep: config.keep, lead: config.lead, extra: count, demoted: k, natural: m.total, limit: limit)) <fill>]
+    [#metadata((board: p.board, size: repr(size), ratio: config.ratio, keep: config.keep, lead: config.lead, flow: config.flow, index: p.at("index", default: true), extra: count, demoted: demoted, natural: m.total, limit: limit)) <fill>]
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 评论版：本报评论在上（通栏标题，正文三栏），短评在下，三篇一排、各占一栏。
+// 每篇短评配所评稿件的图片（有的话）并注明所评的稿件。在 13 到 8.6 磅之间取排得进一页的
+// 最大正文字号；还有空余时把短评的配图加高。
+// ---------------------------------------------------------------------------
+
+// 按稿件编号找出它所在的版面与稿件。
+#let find-article(id) = {
+  for p in data.pages {
+    if p.kind == "news" {
+      for a in p.stories + p.briefs {
+        if a.article_id == id { return (page: p, article: a) }
+      }
+    }
+  }
+  none
+}
+
+#let opinion-text(o) = {
+  set text(font: kai, size: 1.08em)
+  set par(leading: 0.9em, spacing: 0.9em, first-line-indent: (amount: 2em, all: true), justify: true)
+  for p in o.paragraphs { par(p) }
+}
+
+#let opinion-main(o) = block(width: 100%, fill: tint, inset: (x: 14pt, y: 12pt), stroke: (top: 2pt + red), {
+  set par(first-line-indent: 0pt)
+  label-text(o.column, size: 1.2em)
+  v(4pt)
+  align(center, par(justify: false, text(weight: 900, size: 2.5em, o.title)))
+  v(2pt)
+  align(center, if o.byline == data.editor {
+    grid(columns: 2, column-gutter: 2mm, align: horizon, image(icon, height: 2.6em), text(font: sans, size: 0.9em, fill: muted, o.byline))
+  } else {
+    text(font: sans, size: 0.9em, fill: muted, o.byline)
+  })
+  v(8pt)
+  balanced-columns(3, opinion-text(o))
+})
+
+#let opinion-short(o, img-h) = {
+  set par(first-line-indent: 0pt)
+  let found = if opt(o, "subject") == none { none } else { find-article(o.subject) }
+  let img = if found == none { none } else { opt(found.article, "image") }
+  label-text(o.column, size: 1em)
+  v(3pt)
+  par(justify: false, text(weight: 900, size: 1.55em, top-edge: "ascender", bottom-edge: "descender", o.title))
+  if found != none {
+    par(justify: false, text(font: sans, size: 0.78em, fill: muted, "评第" + str(found.page.number) + "版《" + found.article.headline + "》"))
+  }
+  v(4pt)
+  if img != none and img-h != none { figure-block(img, img-h) }
+  opinion-text(o)
+  align(right, text(font: sans, size: 0.85em, fill: muted, o.byline))
+}
+
+#let render-opinion(p) = {
+  [#metadata((board: p.board, number: p.number)) <board>]
+  let main = p.opinions.first()
+  let shorts = p.opinions.slice(1)
+  let last = p.number == data.pages.len()
+  layout(region => {
+    let limit = region.height / 1pt - 2
+    let width = region.width / 3 - gutter
+    // 短评三篇一排；一排里各篇的配图一样高。
+    let rows = range(0, shorts.len(), step: 3).map(i => shorts.slice(i, calc.min(i + 3, shorts.len())))
+    let whole(size, img-h) = at-size(size, {
+      opinion-main(main)
+      for row in rows {
+        v(1.2em)
+        grid(
+          columns: (1fr,) * 3,
+          column-gutter: 0pt,
+          inset: (x: gutter / 2, y: 0pt),
+          stroke: (x, _) => if x > 0 { (left: hairline) } else { none },
+          ..row.map(o => opinion-short(o, img-h)),
+        )
+      }
+      if last { colophon }
+    })
+    let height(size, img-h) = measure(block(width: region.width, whole(size, img-h))).height / 1pt
+    let base = width * 0.42
+    let sizes = range(0, 89).map(i => 13pt - i * 0.05pt)
+    // 先带着配图找字号；最小字号也排不下时不配图。
+    let chosen = largest-fitting(sizes, s => height(s, base) <= limit)
+    let pictured = chosen != none
+    if chosen == none { chosen = largest-fitting(sizes, s => height(s, none) <= limit) }
+    let size = if chosen == none { sizes.last() } else { chosen }
+    // 还有空余时把配图加高，最高到栏宽的 0.8 倍。
+    let img-h = if not pictured { none } else {
+      let spare = (limit - height(size, base)) * 1pt
+      calc.min(width * 0.8, base + spare / calc.max(1, rows.len()))
+    }
+    whole(size, img-h)
+    [#metadata((board: p.board, size: repr(size))) <fill>]
   })
 }
 
@@ -651,5 +914,5 @@
 
 #for (i, p) in data.pages.enumerate() {
   if i > 0 { pagebreak() }
-  if p.kind == "feature" { render-feature(p) } else { render-page(p) }
+  if p.kind == "feature" { render-feature(p) } else if p.kind == "opinion" { render-opinion(p) } else { render-page(p) }
 }

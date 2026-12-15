@@ -67,6 +67,8 @@ data Config = Config
   -- ^ 外围源的条目要提到其中之一才交给智能体。不区分大小写；纯拉丁字母的词按整词匹配。
   , newsValue :: [Text]
   -- ^ 分区编辑判断新闻价值的通用标准，逐条列出。
+  , importanceScale :: [Text]
+  -- ^ 稿件重要性（1 到 5）的打分标尺，逐条列出，写进分区编辑的提示词。
   , desks :: [Desk]
   , boards :: [Board]
   -- ^ 按版次排列，第一个是要闻版。
@@ -147,7 +149,9 @@ data Replacement = Replacement
 instance FromJSON Replacement where
   parseJSON = genericParseJSON configOptions
 
--- | 编辑部理念：本报的立场与方针。这一步按理念调整要闻版、加编者按，并撰写署名评论。
+{- | 编辑部理念：本报的立场与方针。这一步按理念调整要闻版、加编者按，撰写本报评论与配稿件的短评。
+评论合起来占一版（@board@、@page@）。
+-}
 data IdeologyConfig = IdeologyConfig
   { model :: Maybe Text
   , thinkingLevel :: Maybe Text
@@ -169,6 +173,19 @@ data IdeologyConfig = IdeologyConfig
   -- ^ 评论的字数范围。
   , editorNotes :: Int
   -- ^ 编者按最多几条；0 表示不加。
+  , board :: Text
+  -- ^ 评论版的版名。
+  , page :: Int
+  -- ^ 评论版排在第几版。
+  , shortCommentaries :: Int
+  -- ^ 短评的篇数：每篇配本期的一篇稿件；0 表示不写。
+  , shortColumn :: Text
+  -- ^ 短评的栏目名。
+  , shortByline :: Text
+  -- ^ 短评的署名。
+  , shortMinChars :: Int
+  , shortMaxChars :: Int
+  -- ^ 每篇短评的字数范围。
   , searchBudget :: Int
   , readBudget :: Int
   -- ^ 写评论前查背景：最多检索几次、细读几个网页。
@@ -230,6 +247,7 @@ loadConfig path = do
   when (length config.boards < 2) (fail "至少要配置两个版面")
   when (nub boardNames /= boardNames) (fail "版面名称有重复")
   when (config.feature.board `elem` boardNames) (fail "深度报道的版名不能与新闻版面重名")
+  when (config.ideology.board `elem` (config.feature.board : boardNames)) (fail "评论版的版名不能与其他版面重名")
   pure config
 
 loadSources :: FilePath -> IO [Source]

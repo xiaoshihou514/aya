@@ -29,7 +29,7 @@ assemble boards isStale items filedList layout day colophon =
     { day
     , sections = numberArticles (filter nonEmpty (map toSection ordered))
     , opinions =
-        [ Opinion{column = "东亚时评", title, byline = "射命丸文", paragraphs}
+        [ Opinion{column = "东亚时评", title, byline = "射命丸文", paragraphs, subject = Nothing}
         | Just title <- [layout.commentaryTitle]
         , Just paragraphs <- [layout.commentary]
         , not (null paragraphs)
