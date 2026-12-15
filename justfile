@@ -13,8 +13,10 @@ latest:
     if [ -z "$pdf" ]; then echo "还没有生成过报纸" >&2; exit 1; fi
     exec chromium-browser --new-window "file://$(realpath "$pdf")"
 
-# 给定时任务用：等登录了桌面再打开最新一期。浏览器经 systemd-run 放进单独的单元，
-# 调用它的服务结束时不会被一起清理；它用的是 systemd 用户实例的环境，登录后带着 WAYLAND_DISPLAY 等变量
+# 浏览器经 systemd-run 放进单独的单元，调用它的服务结束时不会被一起清理；
+# 它用的是 systemd 用户实例的环境，登录后带着 WAYLAND_DISPLAY 等变量。
+
+# 给定时任务用：等登录了桌面再打开最新一期
 open:
     #!/usr/bin/env bash
     until systemctl --user is-active --quiet graphical-session.target \
