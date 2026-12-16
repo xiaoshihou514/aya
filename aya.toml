@@ -297,15 +297,15 @@ candidates = []                   # 不指定议题时优先考虑的方向
 board = "深度报道"
 page = 3                          # 排在第几版（第二版是评论）
 byline = "本报记者 射命丸文"
-min_chars = 2500
-max_chars = 4000
+min_chars = 3000                  # 其中一到两节专讲历史沿革与制度背景（不少于正文的四分之一）
+max_chars = 5000
 engines = ["items", "news", "wikipedia"]
 wikipedia_langs = ["zh", "en", "ja", "ko", "ru"]
 news_market = "zh-CN"
-search_budget = 14
-read_budget = 10
-max_turns = 16
-timeout_minutes = 30
+search_budget = 16
+read_budget = 12
+max_turns = 18
+timeout_minutes = 35
 
 [ideology]
 board = "评论"            # 评论版的版名：本报评论与短评合占一版

@@ -33,6 +33,8 @@ data Draft = Draft
   , subheadline :: Maybe Text
   , summary :: Text
   , chapters :: [Chapter]
+  , background :: [Int]
+  -- ^ 讲历史沿革与制度背景的节（从 1 数）。
   , timeline :: [Milestone]
   , related :: [Text]
   , sources :: [SourceParam]
@@ -47,6 +49,7 @@ instance FromJSON Draft where
       <*> o .:? "subheadline"
       <*> o .: "summary"
       <*> o .: "chapters"
+      <*> o .:? "background_chapters" .!= []
       <*> o .:? "timeline" .!= []
       <*> o .:? "related" .!= []
       <*> o .: "sources"
@@ -97,7 +100,7 @@ systemPrompt env =
           [ "从本期稿件里选定一个议题。选题标准："
           , "· 有持续性、背后有结构性原因的议题，而不是一次性的突发事件；"
           , "· 影响东北亚、东南亚或中亚的多个国家和地区，或牵动地区格局；"
-          , "· 读者需要背景与来龙去脉才能理解；"
+          , "· 读者需要背景与来龙去脉才能理解，值得把历史沿革与制度背景讲透；"
           , "· 本期稿件提供了新闻由头。"
           ]
             <> ["优先考虑这些方向：" <> T.intercalate "；" cfg.candidates <> "。" | not (null cfg.candidates)]
@@ -107,12 +110,13 @@ systemPrompt env =
       <> [ ""
          , "做法："
          , "1. 先用 view_article 看相关稿件的全文，确定议题与切入角度。"
-         , "2. 检索公开信息，最多 " <> tshow cfg.searchBudget <> " 次：" <> T.intercalate "；" engineNotes <> "。检索词可以用中文、英文、日文、韩文、俄文等，查各方的报道、近几个月的进展、背景与基本数据。"
+         , "2. 检索公开信息，最多 " <> tshow cfg.searchBudget <> " 次：" <> T.intercalate "；" engineNotes <> "。检索词可以用中文、英文、日文、韩文、俄文等，查各方的报道、近几个月的进展、历史沿革、制度背景与基本数据。"
          , "3. 用 read_page 细读最有价值的网页，最多 " <> tshow cfg.readBudget <> " 次，可以一次同时读几篇。数字、日期、引语都要出自读过的材料，不能编造；拿不准的事实不写。"
-         , "4. 结构：主题是实题，一般不超过 20 个字，可以配引题、副题；提要 100 到 160 字，概括议题与核心判断；正文分 4 到 6 节，每节有小标题，依次交代新闻由头、来龙去脉、各方立场与利益、影响与分析、前景；大事记 5 到 10 条，按时间先后，日期写成“2025年4月”“12月10日”一类。"
-         , "5. 写法：深度报道是解释性报道，用事实与数据说话。关键事实交代原始来源（媒体或机构），不写“本期稿件”“本报稿件援引”，同一来源只交代一次；外国媒体与机构用通行的中文名；区分事实与判断，分析要有依据；平衡呈现各方立场，不替任何一方辩护。正文与提要（不含大事记）共 " <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 个汉字，标点与数字不计。"
-         , "6. sources 列出实际用到的材料，地址必须来自检索结果或读过的网页，note 写这份材料提供了什么；related 列出本期相关稿件的编号。"
-         , "7. 最后调用一次 submit_feature 交稿。"
+         , "4. 结构：主题是实题，一般不超过 20 个字，可以配引题、副题；提要 100 到 160 字，概括议题与核心判断；正文分 4 到 7 节，每节有小标题，依次交代新闻由头、历史沿革与制度背景、各方立场与利益、影响与分析、前景；大事记 6 到 12 条，按时间先后，可以上溯到制度形成、关键转折的年份，日期写成“1957年8月”“2025年4月”“12月10日”一类。"
+         , "5. 历史沿革与制度背景：读者多是中国大陆的中文读者，对别国的政体、政党、选举制度与近现代史未必了解，不能假定他们已经知道。要专门用一到两节（合计不少于正文的四分之一）把背景讲透，例如这个国家实行什么政体、选举怎样进行、有哪些主要政党（来历、基本主张、支持者是谁、彼此怎样分合）、关键人物的履历、相关制度或争端是怎样一步步形成的、过去几十年有哪些转折。正文其他各节第一次提到的政党、机构、制度、人物，也用一两句话交代是什么。背景同样要有出处，可以多读维基百科的相关条目。用 background_chapters 标出这几节。"
+         , "6. 写法：深度报道是解释性报道，用事实与数据说话。关键事实交代原始来源（媒体或机构），不写“本期稿件”“本报稿件援引”，同一来源只交代一次；外国媒体与机构用通行的中文名；区分事实与判断，分析要有依据；平衡呈现各方立场，不替任何一方辩护。正文与提要（不含大事记）共 " <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 个汉字，标点与数字不计。"
+         , "7. sources 列出实际用到的材料，地址必须来自检索结果或读过的网页，note 写这份材料提供了什么；related 列出本期相关稿件的编号。"
+         , "8. 最后调用一次 submit_feature 交稿。"
          , ""
          ]
       <> policyLines env.config
@@ -150,11 +154,18 @@ submitTool env edition research slot =
           known = articleIndex edition
           bodyText = concatMap (.paragraphs) draft.chapters
           chars = sum (map hanCount (draft.summary : bodyText))
+          backgroundChars = sum [hanCount p | (k, c) <- zip [1 :: Int ..] draft.chapters, k `elem` draft.background, p <- c.paragraphs]
           problems =
             [ "来源地址没有出现在检索结果或读过的网页里：" <> x.url | x <- draft.sources, not (isJust (lookupSource x.url)) ]
               <> [ "本期没有这个稿件编号：" <> r | r <- draft.related, not (Map.member r known) ]
               <> [ "正文与提要共 " <> tshow chars <> " 字，要求 " <> tshow cfg.minChars <> " 到 " <> tshow cfg.maxChars <> " 字" | chars < cfg.minChars * 4 `div` 5 || chars > cfg.maxChars * 6 `div` 5 ]
               <> [ "正文至少分 3 节" | length draft.chapters < 3 ]
+              <> [ "background_chapters 里的节号 " <> tshow k <> " 不存在（正文共 " <> tshow (length draft.chapters) <> " 节，从 1 数）" | k <- draft.background, k < 1 || k > length draft.chapters ]
+              <> [ "要有一到两节专门讲历史沿革与制度背景，并在 background_chapters 里标出" | null draft.background ]
+              <> [ "历史沿革与制度背景的几节共 " <> tshow backgroundChars <> " 字，不到正文的五分之一，请把政体、政党、选举制度、历史转折等背景讲透"
+                 | not (null draft.background)
+                 , backgroundChars * 5 < sum (map hanCount bodyText)
+                 ]
               <> [ "至少列出 3 份材料" | length draft.sources < 3 ]
               <> [ "主题有 " <> tshow (T.length draft.headline) <> " 个字，太长" | T.length draft.headline > 30 ]
           feature =
@@ -204,6 +215,7 @@ submitTool env edition research slot =
                 "正文各节"
             )
         )
+      , ("background_chapters", S.Required (arrayOf (intField "节号，从 1 数" 1 10) 1 "专门讲历史沿革与制度背景的节（一到两节）"))
       , ("timeline", S.Optional (arrayOf (objectOf [("date", S.Required (stringField "日期")), ("event", S.Required (stringField "事件，一句话"))]) 0 "大事记，按时间先后"))
       , ("related", S.Optional (arrayOf (stringField "稿件编号") 0 "本期相关稿件的编号"))
       ,
