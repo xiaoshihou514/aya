@@ -6,7 +6,7 @@ module Aya.Collect (
   SourceStat (..),
   Collection (..),
   collect,
-  mentionsEastAsia,
+  mentionsKeywords,
 ) where
 
 import Aya.Config (Config (..), PolicyConfig (..))
@@ -56,7 +56,7 @@ data Collection = Collection
   { collectedAt :: UTCTime
   , editionDay :: Day
   , items :: [Item]
-  -- ^ 交给分区编辑的条目：主体源的全部，外围源中提到东亚的。
+  -- ^ 交给分区编辑的条目：主体源的全部，外围源中提到本报关注地区的。
   , outerRest :: [Item]
   -- ^ 外围源中没有通过预筛的条目，只供主编检索。
   , stats :: [SourceStat]
@@ -102,7 +102,7 @@ collectOne logger config http today now source = do
       -- 内容禁区的关键词：标题或摘要含有就丢弃，不区分大小写。
       blocked raw = any (`T.isInfixOf` T.toLower (raw.title <> " " <> raw.summary)) (map T.toLower config.policy.excludeKeywords)
       numbered = zipWith (toItem source) [1 :: Int ..] freshItems
-      relevant item = mentionsEastAsia config.outerKeywords (item.title <> " " <> item.summary)
+      relevant item = mentionsKeywords config.outerKeywords (item.title <> " " <> item.summary)
       (selected, rest) = case source.ring of
         Core -> (numbered, [])
         Outer -> (filter relevant numbered, filter (not . relevant) numbered)
@@ -174,11 +174,11 @@ expandDate today =
  where
   format pattern = T.pack (formatTime defaultTimeLocale pattern today)
 
-{- | 文本是否提到东亚。关键词不区分大小写；纯拉丁字母的关键词按整词匹配
-（避免“Xi”匹配到“Mexico”），其他文字按子串匹配（俄语等可写词干）。
+{- | 文本是否提到本报关注的地区（东北亚、东南亚、中亚），即是否含有某个关键词。关键词不区分大小写；
+纯拉丁字母的关键词按整词匹配（避免“Xi”匹配到“Mexico”），其他文字按子串匹配（俄语等可写词干）。
 -}
-mentionsEastAsia :: [Text] -> Text -> Bool
-mentionsEastAsia keywords text = any matches keywords
+mentionsKeywords :: [Text] -> Text -> Bool
+mentionsKeywords keywords text = any matches keywords
  where
   lowered = T.toLower text
   matches keyword

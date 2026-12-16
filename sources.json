@@ -1,5 +1,5 @@
 {
-  "_说明": "ring：core 为东亚、东南亚主体源，outer 为外围源（只挑与东亚相关的条目）。kind：rss；links 抓网页里匹配 link 正则（POSIX ERE）的链接，follow 为先跟进的分页；cctv 为央视的 JSONP 接口。url 里的 {yyyymm}{yyyy}{mm}{dd} 按东八区当天日期替换。",
+  "_说明": "ring：core 为东北亚、东南亚与中亚的主体源，outer 为外围源（只挑与这些地区相关的条目）。kind：rss；links 抓网页里匹配 link 正则（POSIX ERE）的链接，follow 为先跟进的分页；cctv 为央视的 JSONP 接口。url 里的 {yyyymm}{yyyy}{mm}{dd} 按东八区当天日期替换。",
   "sources": [
     {"id": "rmrb", "name": "人民日报", "region": "中国大陆", "ring": "core", "lang": "zh", "kind": "links", "url": "http://paper.people.com.cn/rmrb/pc/layout/{yyyymm}/{dd}/node_01.html", "link": "content_[0-9]+\\.html", "follow": "node_0[2-8]\\.html", "maxFollow": 7},
     {"id": "gmrb", "name": "光明日报", "region": "中国大陆", "ring": "core", "lang": "zh", "kind": "links", "url": "https://epaper.gmw.cn/gmrb/html/layout/{yyyymm}/{dd}/node_01.html", "link": "content_[0-9]+\\.html", "follow": "node_0[2-8]\\.html", "maxFollow": 7},
@@ -86,6 +86,24 @@
     {"id": "zaobao-sg", "name": "联合早报新加坡", "region": "东南亚", "ring": "core", "lang": "zh", "kind": "links", "url": "https://www.zaobao.com.sg/realtime/singapore", "link": "/news/[a-z]+/story20[0-9]{6}-[0-9]+"},
     {"id": "gnlm", "name": "缅甸新光报", "region": "东南亚", "ring": "core", "lang": "en", "kind": "rss", "url": "https://www.gnlm.com.mm/feed/"},
     {"id": "tatoli", "name": "东帝汶通讯社", "region": "东南亚", "ring": "core", "lang": "en", "kind": "rss", "url": "https://en.tatoli.tl/feed/"},
+
+    {"id": "kazinform", "name": "哈萨克斯坦国际通讯社", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://www.inform.kz/rss/ru.xml"},
+    {"id": "tengrinews", "name": "Tengrinews", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://tengrinews.kz/news.rss"},
+    {"id": "kursiv", "name": "Kursiv", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://kz.kursiv.media/feed/"},
+    {"id": "astanatimes", "name": "阿斯塔纳时报", "region": "中亚", "ring": "core", "lang": "en", "kind": "rss", "url": "https://astanatimes.com/feed/"},
+    {"id": "uza", "name": "乌兹别克斯坦国家通讯社", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://uza.uz/ru/rss"},
+    {"id": "kunuz", "name": "Kun.uz", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://kun.uz/ru/news/rss"},
+    {"id": "gazetauz", "name": "Gazeta.uz", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://www.gazeta.uz/ru/rss/"},
+    {"id": "daryo", "name": "Daryo", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://daryo.uz/ru/feed/"},
+    {"id": "podrobno", "name": "Podrobno.uz", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://podrobno.uz/rss/"},
+    {"id": "kabar", "name": "卡巴尔通讯社", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://ru.kabar.kg/rss/"},
+    {"id": "24kg", "name": "24.kg", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://24.kg/rss/"},
+    {"id": "akipress", "name": "AKIpress", "region": "中亚", "ring": "core", "lang": "en", "kind": "rss", "url": "https://akipress.com/rss/news.rss"},
+    {"id": "khovar", "name": "霍瓦尔通讯社", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://khovar.tj/rus/feed/"},
+    {"id": "asiaplus", "name": "Asia-Plus", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://asiaplustj.info/ru/rss"},
+    {"id": "avesta", "name": "Avesta", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "http://avesta.tj/feed/"},
+    {"id": "businesstm", "name": "Business Turkmenistan", "region": "中亚", "ring": "core", "lang": "ru", "kind": "rss", "url": "https://business.com.tm/ru/rss"},
+    {"id": "timesca", "name": "中亚时报", "region": "中亚", "ring": "core", "lang": "en", "kind": "rss", "url": "https://timesca.com/feed/"},
 
     {"id": "cnn-asia", "name": "CNN亚洲", "region": "美国", "ring": "outer", "lang": "en", "kind": "links", "url": "https://edition.cnn.com/world/asia", "link": "^(https://edition\\.cnn\\.com)?/20[0-9]{2}/[0-9]{2}/[0-9]{2}/[a-z-]+/[a-z0-9-]+$"},
     {"id": "cnn-china", "name": "CNN中国", "region": "美国", "ring": "outer", "lang": "en", "kind": "links", "url": "https://edition.cnn.com/world/china", "link": "^(https://edition\\.cnn\\.com)?/20[0-9]{2}/[0-9]{2}/[0-9]{2}/[a-z-]+/[a-z0-9-]+$"},

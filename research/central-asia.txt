@@ -1,0 +1,72 @@
+# 哈萨克斯坦
+哈通社俄文RSS|https://www.inform.kz/rss/ru.xml
+哈通社俄文RSS旧|https://www.inform.kz/rss/rus.xml
+哈通社俄文RSS2|https://www.inform.kz/ru/rss
+哈通社俄文首页|https://www.inform.kz/ru|html
+哈通社英文|https://qazinform.com/rss|
+哈通社中文|https://zh.inform.kz/|html
+Tengrinews|https://tengrinews.kz/news.rss
+Zakon.kz|https://www.zakon.kz/rss/
+Zakon.kz2|https://www.zakon.kz/rss/news.xml
+哈萨克斯坦真理报|https://kazpravda.kz/rss/
+阿斯塔纳时报|https://astanatimes.com/feed/
+Kursiv|https://kz.kursiv.media/feed/
+KazTAG|https://kaztag.kz/ru/rss/
+Vlast.kz|https://vlast.kz/rss/
+Khabar24|https://24.kz/ru/news?format=feed
+Khabar24旧|https://24.kz/ru/rss
+Kapital.kz|https://kapital.kz/rss
+Forbes.kz|https://forbes.kz/rss
+Egemen|https://egemen.kz/rss
+哈总统府|https://www.akorda.kz/ru/events|html
+哈政府|https://primeminister.kz/ru/news|html
+# 乌兹别克斯坦
+UzA俄文|https://uza.uz/ru/rss
+UzA俄文2|https://uza.uz/ru/feed
+UzA首页|https://uza.uz/ru|html
+Kun.uz俄文|https://kun.uz/ru/news/rss
+Kun.uz|https://kun.uz/news/rss
+Gazeta.uz|https://www.gazeta.uz/ru/rss/
+Daryo俄文|https://daryo.uz/ru/feed/
+Daryo|https://daryo.uz/feed/
+Podrobno|https://podrobno.uz/rss/
+Dunyo|https://dunyo.info/ru/rss
+Spot.uz|https://www.spot.uz/ru/rss/
+UzDaily|https://www.uzdaily.uz/ru/rss
+Nuz.uz|https://nuz.uz/feed/
+乌总统府|https://president.uz/ru/lists/news|html
+# 吉尔吉斯斯坦
+24.kg|https://24.kg/rss/
+卡巴尔俄文|https://ru.kabar.kg/rss/
+卡巴尔吉文|https://kabar.kg/rss/
+卡巴尔2|https://kabar.kg/news/rss
+卡巴尔首页|https://kabar.kg/|html
+AKIpress俄文|https://akipress.org/rss/news.rss
+AKIpress英文|https://akipress.com/rss/news.rss
+Kaktus|https://kaktus.media/?rss
+Kaktus2|https://kaktus.media/rss
+Vesti.kg|https://vesti.kg/index.php?format=feed&type=rss
+Economist.kg|https://economist.kg/feed/
+吉总统府|https://www.president.kg/ru/sobytiya/novosti|html
+# 塔吉克斯坦
+霍瓦尔俄文|https://khovar.tj/rus/feed/
+霍瓦尔首页|https://khovar.tj/rus/|html
+亚洲加|https://asiaplustj.info/ru/rss
+亚洲加2|https://asiaplustj.info/rss/
+Avesta|http://avesta.tj/feed/
+塔总统府|http://www.president.tj/ru/taxonomy/term/5|html
+# 土库曼斯坦
+土通社|https://tdh.gov.tm/ru/rss
+土通社首页|https://tdh.gov.tm/ru/|html
+Orient|https://orient.tm/ru/rss
+Orient首页|https://orient.tm/ru/|html
+Turkmenportal|https://turkmenportal.com/rss
+Turkmenportal俄文|https://turkmenportal.com/ru/rss
+中立土库曼斯坦报|https://metbugat.gov.tm/|html
+土政府黄金时代|https://turkmenistan.gov.tm/ru/rss
+Business Turkmenistan|https://business.com.tm/ru/rss
+# 地区
+中亚时报|https://timesca.com/feed/
+CABAR|https://cabar.asia/ru/feed
+欧亚网|https://eurasianet.org/rss
+费尔干纳|https://fergana.news/rss/
