@@ -3,14 +3,14 @@
 稿件内容写进 @paper.json@，版式在模板 @templates/paper.typ@ 里，模板用 @json()@ 读取数据。
 文字从不拼进 Typst 源码，所以稿件里的 @#@、@*@、@[@ 等字符不会被当成标记。
 -}
-module Aya.Typst (typesetPaper) where
+module Aya.Typst (typesetPaper, frontPageImage) where
 
 import Aya.Paper (Paper)
 import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.Directory (canonicalizePath, copyFile, findExecutable)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, makeRelative, splitDirectories, takeDirectory, (</>))
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
@@ -39,6 +39,30 @@ typesetPaper template directory paper = do
       pure case code of
         ExitSuccess -> Right (directory </> "report.pdf")
         ExitFailure _ -> Left ("typst 编译失败：" <> T.pack problems)
+
+{- | 把已经排好的报纸（出版目录里的 @paper.json@ 与 @paper.typ@）的头版输出成 PNG，供视频的头版画面用。
+@output@ 相对于出版目录。
+-}
+frontPageImage :: FilePath -> FilePath -> FilePath -> IO (Either Text FilePath)
+frontPageImage template directory output = do
+  built <- doesFileExist (directory </> "paper.typ")
+  if not built
+    then pure (Left "出版目录里没有 paper.typ，先排版")
+    else do
+      createDirectoryIfMissing True (takeDirectory (directory </> output))
+      root <- commonAncestor <$> canonicalizePath directory <*> canonicalizePath (takeDirectory template)
+      assets <- canonicalizePath (takeDirectory template)
+      typst <- findExecutable "typst"
+      case typst of
+        Nothing -> pure (Left "找不到 typst 命令")
+        Just executable -> do
+          (code, _, problems) <-
+            readCreateProcessWithExitCode
+              (proc executable ["compile", "--root", root, "--input", "assets=" <> rooted root assets, "--pages", "1", "--ppi", "150", "paper.typ", output]){cwd = Just directory}
+              ""
+          pure case code of
+            ExitSuccess -> Right (directory </> output)
+            ExitFailure _ -> Left ("typst 输出头版失败：" <> T.pack problems)
 
 -- | 两个绝对路径共同的上级目录；最不济是文件系统的根。
 commonAncestor :: FilePath -> FilePath -> FilePath

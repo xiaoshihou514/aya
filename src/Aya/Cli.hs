@@ -1,8 +1,8 @@
--- | 命令行：采集、出报、单独运行流水线、重新排版、冒烟测试。
+-- | 命令行：采集、出报、单独运行流水线、重新排版、做视频、冒烟测试。
 module Aya.Cli (runCli) where
 
 import Aya.Agents
-import Aya.Article (newReader)
+import Aya.Article (newStoredReader)
 import Aya.Collect (Collection (..), SourceStat (..), collect)
 import Aya.Config
 import Aya.Assemble (assemble, fallbackLayout)
@@ -20,6 +20,7 @@ import Control.Concurrent.Async (withAsync)
 import Aya.Runtime (Env (..))
 import Aya.Types (Desk (..), Item (..), Ring (..))
 import Aya.Typst (typesetPaper)
+import Aya.Video (VideoOptions (..), runVideo, speechHealth)
 import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM, unless, when)
 import Data.Set qualified as Set
@@ -37,14 +38,16 @@ import Luwu.Agent.Tool qualified as LT
 import Luwu.Ai qualified as AI
 import Options.Applicative
 import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Exit (exitFailure)
 import System.FilePath ((</>))
 
 data Command
   = Collect
   | Run RunOptions
   | Steps FilePath StepOptions
-  | Smoke (Maybe Text)
+  | Smoke (Maybe Text) Bool
   | Render FilePath
+  | Video FilePath ModelOptions VideoOptions
 
 -- | 换模型的参数，出报与单独运行流水线共用。
 data ModelOptions = ModelOptions
@@ -79,7 +82,7 @@ parser :: ParserInfo Options
 parser =
   info
     (options <**> helper)
-    (fullDesc <> progDesc "射命丸文：抓取东亚与东南亚主流媒体的当日新闻，整理成中文日报《東亞視界》。")
+    (fullDesc <> progDesc "射命丸文：抓取东北亚、东南亚与中亚主流媒体的当日新闻，整理成中文日报《東亞視界》。")
  where
   options =
     Options
@@ -90,13 +93,21 @@ parser =
             <> command "run" (info (Run <$> runOptions) (progDesc "采集并出报（可复用已有的采集结果、分区稿件与主编编排）"))
             <> command "steps" (info (Steps <$> strArgument (metavar "目录") <*> stepOptions) (progDesc "在已有的一期上单独运行流水线的步骤，再出版"))
             <> command "render" (info (Render <$> strArgument (metavar "目录")) (progDesc "用目录里的 edition.json 重新取图、排版，不调用模型"))
-            <> command "smoke" (info (Smoke <$> optional (strArgument (metavar "模型"))) (progDesc "用一次工具调用检查模型接入"))
+            <> command "video" (info (Video <$> strArgument (metavar "目录") <*> modelOptions <*> videoOptions) (progDesc "用目录里的一期做新闻简报与深度报告视频（经视频框架真真在远程机器上出片）"))
+            <> command "smoke" (info (Smoke <$> optional (strArgument (metavar "模型")) <*> switch (long "speech" <> help "改为检查视频的配音：在远程机器上真的合成一句")) (progDesc "用一次工具调用检查模型接入"))
         )
   modelOptions =
     ModelOptions
       <$> optional (strOption (long "model" <> metavar "模型" <> help "覆盖配置里的主模型，写成“提供商:模型”"))
       <*> optional (strOption (long "fallback" <> metavar "模型" <> help "覆盖配置里的备用模型"))
       <*> switch (long "no-fallback" <> help "不使用备用模型")
+  videoOptions =
+    VideoOptions
+      <$> many (strOption (long "only" <> long "program" <> metavar "节目" <> help "只做这些节目（可重复）：briefing（新闻简报）、deep（深度报告）"))
+      <*> switch (long "draft" <> help "草稿：不真的配音、低分辨率，只看画面与时长")
+      <*> switch (long "no-render" <> help "只写分镜（video/<节目>/storyboard.json），不出片")
+      <*> switch (long "rerender" <> help "不调用模型：用 video/<节目>/storyboard.json 重新出片")
+      <*> optional (strOption (long "script" <> metavar "文件" <> help "不调用模型：按这份分镜出片（节目由分镜的 id 决定）"))
   stepHelp = "（可重复）：" <> T.unpack (T.intercalate "、" [name <> "（" <> label <> "）" | (name, label) <- stepNames])
   runOptions =
     RunOptions
@@ -130,7 +141,14 @@ runCli = do
     Collect -> do
       result <- collectNow ses config
       summarize ses result
-    Smoke identifier -> smoke ses config identifier
+    Smoke _ True -> do
+      healthy <- speechHealth config ses.logger
+      unless healthy exitFailure
+    Smoke identifier False -> smoke ses config identifier
+    Video directory modelOpts videoOpts -> do
+      logToFile sink (directory </> "run.log")
+      made <- makeVideos ses (withModels modelOpts config) directory videoOpts
+      unless made exitFailure
     Run runOpts -> runEdition ses config runOpts
     Steps directory stepOpts -> do
       logToFile sink (directory </> "run.log")
@@ -191,13 +209,14 @@ withModels opts config =
   base = config.llm
 
 -- | 准备智能体的运行环境。
-newEnv :: Session -> Config -> History -> Collection -> IO Env
-newEnv ses config history result = do
+newEnv :: Session -> Config -> History -> Collection -> FilePath -> IO Env
+newEnv ses config history result directory = do
   llm <- newLlm config.llm
   primary <- resolveModel llm config.llm.primaryModel
   fallback <- forM config.llm.fallbackModel (resolveModel llm)
   http <- newHttp
-  reader <- newReader http config.articleChars
+  let research = directory </> "research"
+  reader <- newStoredReader http config.articleChars research
   primaryFailures <- newIORef 0
   styleGuide <- TIO.readFile config.styleFile
   pure
@@ -214,6 +233,7 @@ newEnv ses config history result = do
       , http
       , history
       , logger = ses.logger
+      , researchDir = Just research
       }
 
 {- | 读入前几期：@<output_dir>/<日期>/@ 里的 edition.json（旧的输出目录没有时，由采集结果、
@@ -269,8 +289,8 @@ runEdition ses baseConfig runOpts = do
         ]
   when (dropped > 0) (say (within "前几期" ses.logger) ("去掉已经采集过的条目 " <> tshow dropped <> " 条"))
   summarize ses result
-  env <- newEnv ses config history result
   directory <- editionDirectory ses config result
+  env <- newEnv ses config history result directory
   deskReports <- case runOpts.desksFile of
     Just path -> readJson path
     Nothing -> do
@@ -304,9 +324,22 @@ runSteps ses baseConfig directory stepOpts = do
   result <- readJson (directory </> "collection.json")
   start <- readJson (fromMaybe (directory </> "edition.base.json") stepOpts.input)
   history <- loadHistory ses config start.day
-  env <- newEnv ses config history result
+  env <- newEnv ses config history result directory
   final <- runPipeline env directory steps Nothing start
   publish ses config directory final
+
+-- | 做视频：读已有的一期，准备运行环境（采集结果可以没有），交给 "Aya.Video"。
+makeVideos :: Session -> Config -> FilePath -> VideoOptions -> IO Bool
+makeVideos ses config directory videoOpts = do
+  edition :: Edition <- readJson (directory </> "edition.json")
+  hasCollection <- doesFileExist (directory </> "collection.json")
+  now <- getCurrentTime
+  result <-
+    if hasCollection
+      then readJson (directory </> "collection.json")
+      else pure Collection{collectedAt = now, editionDay = edition.day, items = [], outerRest = [], stats = []}
+  env <- newEnv ses config emptyHistory result directory
+  runVideo env directory videoOpts
 
 -- | 由采集结果、分区稿件与主编编排生成基础信息。主编没有交版时按建议版面直接拼版。
 baseEdition :: Config -> History -> [Text] -> Collection -> [DeskReport] -> EditorReport -> Edition

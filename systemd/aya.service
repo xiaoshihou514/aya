@@ -3,7 +3,8 @@ Description=射命丸文：出一期《東亞視界》
 # 出报要用本机 10100 端口的反代，先确保它在运行。没有这个单元时这两行不起作用，可以删掉
 Wants=opencodex-proxy.service
 After=opencodex-proxy.service
-# 出报成功后打开最新一期。不能在本服务里直接启动浏览器：oneshot 服务一结束，
+# 出报、做完视频后打开最新一期（视频没做成也照样打开，见 justfile 的 today）。
+# 不能在本服务里直接启动浏览器：oneshot 服务一结束，
 # systemd 就会清理它名下还在运行的进程（setsid 也脱离不了），浏览器刚启动就被关掉
 OnSuccess=aya-open.service
 
@@ -11,8 +12,9 @@ OnSuccess=aya-open.service
 Type=oneshot
 # 仓库所在的目录；%h 是用户的主目录。仓库放在别处时改这一行（aya-open.service 里也有一处）
 WorkingDirectory=%h/Playground/github/agent-hs/aya
-# systemd 不读 shell 的配置，要自己给出 just、cabal/ghc、typst、magick 所在的目录
+# systemd 不读 shell 的配置，要自己给出 just、cabal/ghc、typst、magick、ssh、rsync 所在的目录。
+# 做视频要经 ssh 登录远程机器，密钥由 ssh-agent 提供时，用户实例的环境里要有 SSH_AUTH_SOCK
 Environment=PATH=%h/.local/bin:%h/.ghcup/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/just today
-# 一期正常 20 分钟左右，留足余量
+# 出报 20 分钟左右，视频 15 分钟左右，留足余量
 TimeoutStartSec=2h

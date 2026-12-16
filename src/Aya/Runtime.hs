@@ -8,6 +8,7 @@ module Aya.Runtime (
   Limits (..),
   agentLimits,
   withModel,
+  stepReader,
 
   -- * 运行
   Run (..),
@@ -42,7 +43,7 @@ module Aya.Runtime (
   tshow,
 ) where
 
-import Aya.Article (Reader, readArticle)
+import Aya.Article (Reader, newReader, newStoredReader, readArticle)
 import Aya.Collect (Collection (..))
 import Aya.Config (Config (..), PolicyConfig (..))
 import Aya.Feed (cleanText)
@@ -95,7 +96,13 @@ data Env = Env
   , history :: History
   -- ^ 前几期，用来避免雷同。
   , logger :: Log
+  , researchDir :: Maybe FilePath
+  -- ^ 研究目录：细读过的正文落盘在这里（@out/<日期>/research/@），报纸与视频共用。
   }
+
+-- | 细读正文用的读取器：正文最多保留 @limit@ 个字符；有研究目录时落盘。
+stepReader :: Env -> Int -> IO Reader
+stepReader env limit = maybe (newReader env.http limit) (newStoredReader env.http limit) env.researchDir
 
 -- | 一次智能体运行的限制：最多几轮模型请求，总时限几分钟。
 data Limits = Limits

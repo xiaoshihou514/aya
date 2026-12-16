@@ -1,7 +1,7 @@
 cabal-version:      3.0
 name:               aya
 version:            0.1.0
-synopsis:           射命丸文：抓取东亚与东南亚主流媒体的当日新闻，整理成中文日报
+synopsis:           射命丸文：抓取东北亚、东南亚与中亚主流媒体的当日新闻，整理成中文日报
 license:            MIT
 author:             xiaoshihou514
 build-type:         Simple
@@ -53,6 +53,11 @@ library
     Aya.Toml
     Aya.Types
     Aya.Typst
+    Aya.Video
+    Aya.Video.Briefing
+    Aya.Video.Deep
+    Aya.Video.Shots
+    Aya.Video.Zz
   build-depends:
     , aeson
     , aeson-pretty

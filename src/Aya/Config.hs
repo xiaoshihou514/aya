@@ -14,6 +14,9 @@ module Aya.Config (
   Replacement (..),
   IdeologyConfig (..),
   FeatureConfig (..),
+  VideoConfig (..),
+  BriefingConfig (..),
+  DeepConfig (..),
   loadConfig,
   loadSources,
   frontBoard,
@@ -78,6 +81,7 @@ data Config = Config
   , copyedit :: CopyeditConfig
   , ideology :: IdeologyConfig
   , feature :: FeatureConfig
+  , video :: VideoConfig
   }
   deriving stock (Show, Generic)
 
@@ -235,6 +239,85 @@ data FeatureConfig = FeatureConfig
 instance FromJSON FeatureConfig where
   parseJSON = genericParseJSON configOptions
 
+{- | 视频：出完报纸以后，按一期的产物做新闻简报与深度报告两个节目（@aya video@）。
+
+画面、配音、合成都由视频框架“真真”（@zhenzhen@ 仓库）完成：它的命令行程序 @zz@ 在远程机器上运行，
+经真真仓库的 @scripts/remote@ 调用、传文件、取回成片。音色、语速、读法词典写在真真的配置里，这里不重复。
+-}
+data VideoConfig = VideoConfig
+  { programs :: [Text]
+  -- ^ 做哪些节目：@briefing@（新闻简报）、@deep@（深度报告）。
+  , zhenzhen :: FilePath
+  -- ^ 真真仓库（本机），相对于当前目录。
+  , remoteDir :: Text
+  -- ^ 远程工作目录（真真的 @$ZZ_HOME@）下放每期素材与成片的目录，每期再按日期分开。
+  , remoteConcurrency :: Int
+  -- ^ 同时向远程机器发起的连接数上限（经跳板机，连接太多会被拒）。
+  , styleFile :: FilePath
+  -- ^ 播音稿规范，放进撰稿智能体的系统提示词。
+  , speechBackend :: Text
+  -- ^ 配音后端：@local@（在运行 zz 的远程机器上用处理器配音）或 @command@（用 @speech_command@ 起的工作进程，例如到实验室 GPU）。
+  , speechCommand :: [Text]
+  -- ^ @command@ 后端的启动命令（参数列表）；@$ZZ_ROOT@ 是远程的真真仓库。
+  , model :: Maybe Text
+  , thinkingLevel :: Maybe Text
+  , briefing :: BriefingConfig
+  , deep :: DeepConfig
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON VideoConfig where
+  parseJSON = genericParseJSON configOptions
+
+-- | 新闻简报：编导排串联单，撰稿按段分批写播音稿与画面。
+data BriefingConfig = BriefingConfig
+  { program :: Text
+  -- ^ 节目名，上片头。
+  , targetMinutes :: Double
+  , tolerance :: Double
+  -- ^ 时长允许偏差的比例。
+  , maxSceneSeconds :: Double
+  -- ^ 一个画面（一步）的配音不超过这么多秒。
+  , imageBudget :: Int
+  -- ^ 要闻撰稿最多从原文网页找几次图。
+  , model :: Maybe Text
+  , thinkingLevel :: Maybe Text
+  , maxTurns :: Int
+  , timeoutMinutes :: Int
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON BriefingConfig where
+  parseJSON = genericParseJSON configOptions
+
+-- | 深度报告：总编导定提纲，章节撰稿并行写各部分，统稿衔接与删重，核查逐句核对出处。
+data DeepConfig = DeepConfig
+  { program :: Text
+  , targetMinutes :: Double
+  , tolerance :: Double
+  , maxSceneSeconds :: Double
+  , outlineSearchBudget :: Int
+  , outlineReadBudget :: Int
+  -- ^ 总编导最多检索、细读几次。
+  , searchBudget :: Int
+  , readBudget :: Int
+  -- ^ 每部分的撰稿最多检索、细读几次。
+  , imageBudget :: Int
+  , chartBudget :: Int
+  , previewBudget :: Int
+  -- ^ 每部分最多找几次图、做几张图表、预览几次画面。
+  , factCheck :: Bool
+  -- ^ 是否逐句核查。
+  , model :: Maybe Text
+  , thinkingLevel :: Maybe Text
+  , maxTurns :: Int
+  , timeoutMinutes :: Int
+  }
+  deriving stock (Show, Generic)
+
+instance FromJSON DeepConfig where
+  parseJSON = genericParseJSON configOptions
+
 knownSteps :: [Text]
 knownSteps = ["feature", "ideology", "copyedit"]
 
@@ -248,6 +331,11 @@ loadConfig path = do
   when (nub boardNames /= boardNames) (fail "版面名称有重复")
   when (config.feature.board `elem` boardNames) (fail "深度报道的版名不能与新闻版面重名")
   when (config.ideology.board `elem` (config.feature.board : boardNames)) (fail "评论版的版名不能与其他版面重名")
+  case [p | p <- config.video.programs, p `notElem` ["briefing", "deep"]] of
+    [] -> pure ()
+    unknownPrograms -> fail ("未知的视频节目：" <> T.unpack (T.intercalate "、" unknownPrograms) <> "；可用的有 briefing、deep")
+  unless (config.video.speechBackend `elem` ["local", "command"]) (fail "[video] speech_backend 只能是 local 或 command")
+  when (config.video.speechBackend == "command" && null config.video.speechCommand) (fail "[video] speech_backend 为 command 时要写 speech_command")
   pure config
 
 loadSources :: FilePath -> IO [Source]

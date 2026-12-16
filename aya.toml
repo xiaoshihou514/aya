@@ -385,3 +385,46 @@ replace = [
   { from = "纽西兰", to = "新西兰" },
   { from = "义大利", to = "意大利" },
 ]
+
+################################################################################
+# 视频：出完报纸以后做新闻简报与深度报告（aya video）。画面、配音与合成交给视频框架“真真”
+# （zhenzhen 仓库），它的命令行程序 zz 在远程机器上运行：经真真仓库的 scripts/remote 调用，
+# 远程机器的设置在 ~/.config/zhenzhen/remote.env（不进仓库）。音色、语速、读法词典写在
+# 真真的 config/zhenzhen.json 里，这里不重复。
+################################################################################
+
+[video]
+programs = ["briefing", "deep"]      # briefing：新闻简报；deep：深度报告（当期没有深度报道时跳过）
+zhenzhen = "../zhenzhen"             # 真真仓库，相对于本仓库
+remote_dir = "runs/aya"              # 远程工作目录（$ZZ_HOME）下放素材与成片的目录，每期按日期分开
+remote_concurrency = 4               # 同时向远程机器发起的连接数上限（经跳板机，太多会被拒）
+style_file = "prompts/播音稿规范.md"
+# 配音：local 在远程机器上用处理器（30 分钟的声音约 5 分钟）；command 用下面的命令起配音工作进程，
+# 例如到实验室的 GPU 机器：["$ZZ_ROOT/examples/speech-ssh.sh", "<主机>"]（主机写 ~/.ssh/config 里的别名）
+speech_backend = "local"
+speech_command = []
+
+[video.briefing]
+program = "晨间简报"
+target_minutes = 10
+tolerance = 0.1
+max_scene_seconds = 15               # 一个画面（一步）的配音不超过这么多秒
+image_budget = 3                     # 要闻撰稿最多从原文网页找几次图
+max_turns = 10
+timeout_minutes = 15
+
+[video.deep]
+program = "深度报告"
+target_minutes = 20
+tolerance = 0.1
+max_scene_seconds = 20
+outline_search_budget = 6            # 总编导补充检索
+outline_read_budget = 8
+search_budget = 4                    # 每部分的撰稿
+read_budget = 4
+image_budget = 2
+chart_budget = 2
+preview_budget = 3
+fact_check = true
+max_turns = 16
+timeout_minutes = 20

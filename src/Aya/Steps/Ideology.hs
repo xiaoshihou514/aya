@@ -13,7 +13,6 @@ import Aya.Types (Board (..))
 import Aya.Edition
 import Aya.History (pastHeadlines, pastOpinions)
 import Aya.Runtime
-import Aya.Article (newReader)
 import Aya.Steps.Common
 import Aya.Steps.Research
 import Data.Aeson (FromJSON (..), object, withObject, (.!=), (.:), (.:?), (.=))
@@ -61,7 +60,7 @@ runIdeology :: Env -> Edition -> IO (Edition, StepReport)
 runIdeology base edition = do
   let cfg = base.config.ideology
   env <- stepEnv base cfg.model cfg.thinkingLevel
-  reader <- newReader env.http (max 6000 env.config.articleChars)
+  reader <- stepReader env (max 6000 env.config.articleChars)
   let attempt model = do
         slot <- newIORef Nothing
         research <- newResearch cfg.searchBudget cfg.readBudget

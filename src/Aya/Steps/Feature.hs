@@ -6,7 +6,6 @@
 -}
 module Aya.Steps.Feature (runFeature) where
 
-import Aya.Article (newReader)
 import Aya.Collect (Collection (..))
 import Aya.Config (Config (..), FeatureConfig (..))
 import Aya.Edition
@@ -64,7 +63,7 @@ runFeature :: Env -> Edition -> IO (Edition, StepReport)
 runFeature base edition = do
   let cfg = base.config.feature
   env <- stepEnv base cfg.model cfg.thinkingLevel
-  reader <- newReader env.http (max 6000 env.config.articleChars)
+  reader <- stepReader env (max 6000 env.config.articleChars)
   trails <- newIORef []
   let attempt model = do
         research <- newResearch cfg.searchBudget cfg.readBudget

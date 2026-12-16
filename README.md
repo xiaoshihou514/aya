@@ -1,6 +1,6 @@
 # aya（射命丸文）
 
-射命丸文是幻想乡新闻社的主编。这个智能体每天抓取东北亚、东南亚、中亚主流媒体的当日新闻，再从欧美、俄罗斯、南亚、中东、拉美、非洲等地的媒体里挑出与这些地区有关的报道，整理成一期中文日报《東亞視界》。
+射命丸文是幻想乡新闻社的主编。这个智能体每天抓取东北亚、东南亚、中亚主流媒体的当日新闻，再从欧美、俄罗斯、南亚、中东、拉美、非洲等地的媒体里挑出与这些地区有关的报道，整理成一期中文日报《東亞視界》，再把这一期做成两个视频节目：约十分钟的新闻简报和约二十分钟的深度报告。
 
 它是[白泽](https://github.com/xiaoshihou514/baize)（pi-ai 的 Haskell 迁移）与[陆吾](https://github.com/xiaoshihou514/luwu)（pi-agent-core 的 Haskell 迁移）的第一个使用者。作为使用者的感想见 [使用感想.md](使用感想.md)。
 
@@ -16,6 +16,7 @@
    - `copyedit` **语言编辑**：先做固定替换（`replace`，例如“北韩”改“朝鲜”）与标点规范，再由模型逐版通读，只改语言不改事实，每处改动附一句依据。程序丢弃篇幅大改、引入措辞问题的改动。
    每一步写出 `edition.<步骤>.json` 与记录 `step.<步骤>.json`，并在“本期说明”里记一句。
 6. **出版**：写出最终的 `edition.json`，输出 Markdown 版 `report.md`，再用 Typst 模板排出报纸版式的 `report.pdf`。
+7. **视频**（`aya video`，见下文“视频”）：用这一期做新闻简报（`briefing.mp4`）与深度报告（`deep.mp4`）。画面、配音与合成交给视频框架[真真](../zhenzhen)，它在远程机器上运行。
 
 **避免与前几期雷同**（`[history]`）：出报时读入前两天的报纸（`out/<日期>/edition.json`，旧的输出目录由稿件与编排重新生成）。
 
@@ -99,17 +100,39 @@ cabal run aya -- run --desk 日本 --desk 东南亚             # 只跑部分�
 cabal run aya -- render $D                                # 用 edition.json 重新取图、排版，不调用模型
 ```
 
+```sh
+cabal run aya -- video $D                                 # 用这一期做两个视频（约 15 分钟，不自动打开）
+cabal run aya -- video $D --only briefing --draft         # 只做简报，草稿：不真的配音、低分辨率，看画面与时长
+cabal run aya -- video $D --no-render                     # 只写分镜（video/<节目>/storyboard.json）
+cabal run aya -- video $D --rerender                      # 不调用模型，用已有的分镜重新出片（例如草稿看过以后）
+cabal run aya -- video $D --script $D/video/deep/storyboard.json   # 不调用模型，按给定的分镜出片
+cabal run aya -- smoke --speech                           # 检查视频的配音：在远程机器上真的合成一句
+```
+
 一期日报大约需要 20 分钟：采集不到一分钟，分区编辑 6 分钟左右（取决于最慢的一个分区），主编 6 分钟左右（深度报道同时在写），之后的流水线与配图 4 到 5 分钟。主模型超时会额外占用时间，熔断后剩下的步骤直接用备用模型。并发数受反代承受能力限制，反代限流时调低 `desk_concurrency` 与 `[copyedit] concurrency`。
+
+### 视频
+
+`aya video 目录` 用出版目录里的 `edition.json` 做两个节目（`[video] programs`），两个节目同时撰稿，出片一次一个：
+
+- **新闻简报**（`briefing`，约 10 分钟，主播）：编导排串联单（要闻、各版要点、快讯、国际视野，每条分配秒数；全报头条与有伤亡的灾害必进要闻，单一国家或地区不超过四成）；撰稿按段分四批并行，把稿件改写成播音稿并设计画面（配图、数字卡、引语卡、文字卡、快讯列表）；本报评论由撰稿转述论点；片头、头版、提要与片尾由程序生成。句中的数字必须能在稿件原文里找到，否则退回重写；没有交稿的段落改为导语直读。
+- **深度报告**（`deep`，约 20 分钟，旁白；当期没有深度报道时跳过）：材料表是深度报道本身、它引用与细读过的网页（`research/` 里的全文）和相关稿件；总编导定提纲（4 到 6 个部分，至少一个“背景”部分讲历史沿革与制度背景，合计不少于四分之一）；章节撰稿并行写各部分，可以再检索、细读、从原文网页找图、做图表（当场核对出处）；统稿写冷开场、章节导语与结尾，删去重复；核查把含数字、引语、人名的句子逐句对照原文段落，保留、改写或删去。
+
+画面模板、模板字段的上限、配音（音色、语速、读法词典）、出处检查与成片检查都在真真里，aya 只经它的 `scripts/remote` 调用远程机器上的 `zz`（JSON 进、JSON 出），远程机器的设置在 `~/.config/zhenzhen/remote.env`，不进本仓库。每期的素材与成片放在远程的 `$ZZ_HOME/<remote_dir>/<日期>/`，做完取回出版目录。默认在远程机器上用处理器配音；要用实验室的 GPU，把 `speech_backend` 改成 `command`，`speech_command` 写真真的 `examples/speech-ssh.sh` 与主机别名。
+
+撰稿的写法见 [prompts/播音稿规范.md](prompts/播音稿规范.md)。智能体交的是“镜头”（模板、数据与逐句配音），程序拼成小分镜交给 `zz` 校验字段与字数、核对出处、逐句查播音稿，不合格的以问题清单退回。
 
 ### 定时出报
 
-程序本身不定时。每天早上七点半由 systemd 的用户定时器运行 `just today`，出报成功后用 Chromium 打开最新一期。三个单元文件在 [`systemd/`](systemd/) 里：
+程序本身不定时。每天早上七点半由 systemd 的用户定时器运行 `just today`：先出报，再做视频，都完成后用 Chromium 打开最新一期（视频不自动打开）。视频没做成（例如远程机器登录不上）不影响打开报纸：`today` 里做视频的一行出错时 `just` 照样以成功结束，原因看 `out/<日期>/run.log`。三个单元文件在 [`systemd/`](systemd/) 里：
 
 | 文件 | 作用 |
 | --- | --- |
 | [`aya.timer`](systemd/aya.timer) | 定时器：每天 07:30 启动 `aya.service` |
-| [`aya.service`](systemd/aya.service) | 出报：在仓库目录里运行 `just today`，成功后启动 `aya-open.service` |
+| [`aya.service`](systemd/aya.service) | 出报与做视频：在仓库目录里运行 `just today`，成功后启动 `aya-open.service` |
 | [`aya-open.service`](systemd/aya-open.service) | 打开报纸：运行 `just open`，等登录了桌面再打开最新一期 |
+
+`just paper`、`just video` 分别只出报、只做视频。
 
 **安装**（需要 systemd 249 以上，`OnSuccess` 从这一版开始支持）：
 
@@ -128,12 +151,13 @@ loginctl enable-linger                        # 可选：没登录时用户实�
 | 设置 | 所在文件 | 含义与改法 |
 | --- | --- | --- |
 | `WorkingDirectory=%h/Playground/github/agent-hs/aya` | 两个服务 | 仓库所在的目录，`aya.toml`、`sources.json` 与 `out/` 都相对于它。仓库放在别处时两处都要改 |
-| `Environment=PATH=…` | 两个服务 | systemd 不读 shell 的配置，这里要包含 `just`、`cabal` 与 `ghc`（ghcup 装在 `~/.ghcup/bin`）、`typst`、`magick`、`chromium-browser` 所在的目录。用 `which` 查到的目录不在其中时补上 |
+| `Environment=PATH=…` | 两个服务 | systemd 不读 shell 的配置，这里要包含 `just`、`cabal` 与 `ghc`（ghcup 装在 `~/.ghcup/bin`）、`typst`、`magick`、`chromium-browser`、`ssh`、`rsync` 所在的目录。用 `which` 查到的目录不在其中时补上 |
 | `ExecStart=%h/.local/bin/just …` | 两个服务 | `just` 的绝对路径，装在别处时改 |
-| `Wants=`、`After=opencodex-proxy.service` | `aya.service` | 出报前先拉起本机 10100 端口的反代（`aya.toml` 的 `[[llm.proxies]]`）。反代不是 systemd 用户服务、或者用的是白泽内置的提供商时，删掉这两行 |
+| `Wants=`、`After=opencodex-proxy.service` | `aya.service` | 先拉起本机 10100 端口的反代（`aya.toml` 的 `[[llm.proxies]]`）。反代不是 systemd 用户服务、或者用的是白泽内置的提供商时，删掉这两行 |
+| `SSH_AUTH_SOCK` | 用户实例的环境 | 做视频要经 ssh 登录远程机器。密钥由 ssh-agent 提供时，`systemctl --user show-environment` 里要有 `SSH_AUTH_SOCK`（用 systemd 的 `ssh-agent.service` 时自带），而且到点时密钥已经加进 agent；否则视频这一步登录失败，报纸照常打开 |
 | `OnCalendar=*-*-* 07:30:00` | `aya.timer` | 出报时间，按本机时区。例如改成 `Mon..Fri 06:00` 就是工作日早上六点 |
 | `Persistent=true` | `aya.timer` | 到点时没开机，开机后补跑一次 |
-| `TimeoutStartSec=2h` | `aya.service` | 出报的时限。一期正常 20 分钟左右，主模型超时、换备用模型时会更久 |
+| `TimeoutStartSec=2h` | `aya.service` | 出报与做视频的时限。出报正常 20 分钟左右，视频 15 分钟左右（12-16 那期：撰稿约 7 分钟，配音与出片约 9 分钟）；主模型超时、换备用模型、撰稿反复退回时会更久 |
 
 用内置提供商而不是反代时，密钥要交给服务：在 `aya.service` 的 `[Service]` 里加一行 `EnvironmentFile=%h/.config/aya.env`，文件里写 `GEMINI_API_KEY=…`，权限设成 600。
 
@@ -143,10 +167,10 @@ loginctl enable-linger                        # 可选：没登录时用户实�
 
 ```sh
 systemctl --user list-timers aya.timer        # 下次什么时候出报
-systemctl --user start aya.service            # 现在就出一期（约 20 分钟，成功后自动打开）
+systemctl --user start aya.service            # 现在就出一期并做视频（约 35 分钟，完成后自动打开报纸）
 systemctl --user start aya-open.service       # 只打开最新一期
 systemctl --user status aya aya-open          # 上一次的结果
-journalctl --user -u aya -u aya-open -f       # 出报与打开的日志；出报的日志也在 out/<日期>/run.log
+journalctl --user -u aya -u aya-open -f       # 出报、视频与打开的日志；也在 out/<日期>/run.log
 systemctl --user disable --now aya.timer      # 停用定时出报
 ```
 
@@ -155,7 +179,7 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 1. 等桌面会话起来：`graphical-session.target` 激活、用户实例的环境里有了 `WAYLAND_DISPLAY` 或 `DISPLAY`，每 15 秒查一次。开着机没登录、或者开机后由 `Persistent=true` 补跑时，报纸照样先出好，登录之后才打开。
 2. 用 `systemd-run --user` 把 `just latest` 放进独立的临时单元：浏览器用的是用户实例的环境（登录后带着图形会话的变量），也不随任何服务结束而关闭。
 
-`just today` 以非零状态退出时（例如配置读不了、找不到模型）不会打开报纸，原因看 `journalctl --user -u aya`。排版失败只在日志里标“失败”，程序照常结束，这时打开的是已有的最新一期，也就是上一期。
+出报以非零状态退出时（例如配置读不了、找不到模型）不做视频，也不会打开报纸，原因看 `journalctl --user -u aya`。排版失败只在日志里标“失败”，程序照常结束，这时打开的是已有的最新一期，也就是上一期。
 
 ## 配置
 
@@ -185,6 +209,9 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 | `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`；评论版的 `board`（版名）与 `page`（排在第几版）；本报评论的 `column`、`byline`、`min_chars`、`max_chars`；短评的 `short_commentaries`（篇数，0 表示不写，评论就排在头版底部）、`short_column`、`short_byline`、`short_min_chars`、`short_max_chars`；`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`search_budget`、`read_budget`（动笔前查背景）、`cliches`（不许出现的车轱辘话，出现就退回）、`model` |
 | `[copyedit]` | 语言编辑：`rules`（改稿要求）、`replace`（固定替换）、`concurrency`、`model` |
 | `style_file`、`template_file` | 写作规范与 Typst 模板 |
+| `[video]` | 视频：`programs`（`briefing`、`deep`）、`zhenzhen`（真真仓库，相对于本仓库）、`remote_dir`（远程工作目录下放每期素材与成片的目录）、`remote_concurrency`（同时登录远程机器的连接数）、`style_file`（播音稿规范）、`speech_backend`（`local` 或 `command`）、`speech_command`、`model`、`thinking_level` |
+| `[video.briefing]` | 新闻简报：`program`（节目名）、`target_minutes`、`tolerance`、`max_scene_seconds`（一个画面每一步的配音上限）、`image_budget`、`max_turns`、`timeout_minutes`、`model` |
+| `[video.deep]` | 深度报告：同上，另有 `outline_search_budget`、`outline_read_budget`（总编导）、`search_budget`、`read_budget`、`image_budget`、`chart_budget`、`preview_budget`（每部分的撰稿）、`fact_check`（逐句核查） |
 
 流水线各步都有 `max_turns`、`timeout_minutes`，以及可选的 `model`（不写时用主模型）。
 
@@ -228,4 +255,8 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 - `images/`：从原文网页取到的配图；
 - `paper.json`、`paper.typ`：排版用的数据与 Typst 源码。图标在模板目录里，重新编译要放宽根目录：在 `out/<日期>/` 里运行 `typst compile --root ../.. paper.typ report.pdf`（模板默认到 `../../templates` 找图标；输出目录在别处时再加 `--input assets=/以根目录为起点的模板目录`）；
 - `report.pdf`、`report.md`：报纸版与 Markdown 版；
+- `research/`：深度报道、评论与视频细读过的网页全文（`<散列>.txt`）与索引 `index.json`，视频的深度报告做出处检查时用；
+- `briefing.mp4`、`deep.mp4`：两个视频节目，各带字幕（`.srt`）、封面（`.jpg`）与章节（`.chapters.txt`）；
+- `video/<节目>/`：分镜 `storyboard.json`、中间结果（简报的串联单，深度报告的提纲、材料表、存疑句与核查结论）、真真的成片检查 `check.json`、时间线与出片记录；`video/frontpage.png` 是头版图；
+- `step.video.json`：视频的记录：各智能体的模型与词元、成片时长、配音与成片检查的结果；
 - `run.log`：运行日志。

@@ -7,10 +7,11 @@ module Aya.Steps.Research (
   Research (..),
   newResearch,
   researchTools,
+  searchTools,
   excluded,
 ) where
 
-import Aya.Article (Reader, readArticle)
+import Aya.Article (Reader, readArticle, storeText)
 import Aya.Collect (Collection (..))
 import Aya.Config (Config (..), FeatureConfig (..), PolicyConfig (..))
 import Aya.Runtime
@@ -47,7 +48,15 @@ researchTools env reader research =
   [compiled (searchTool env) | "items" `elem` engines]
     <> [compiled (newsTool env research) | "news" `elem` engines]
     <> [compiled (wikiTool env research) | "wikipedia" `elem` engines]
-    <> [compiled (readPageTool env research (readArticle reader))]
+    <> [compiled (readPageTool env research reader)]
+ where
+  engines = env.config.feature.engines
+
+-- | 只有检索（必应新闻、维基百科），不含当日条目与细读：视频的深度报告另有细读工具。
+searchTools :: Env -> Research -> [LT.SomeTool]
+searchTools env research =
+  [compiled (newsTool env research) | "news" `elem` engines]
+    <> [compiled (wikiTool env research) | "wikipedia" `elem` engines]
  where
   engines = env.config.feature.engines
 
@@ -134,8 +143,8 @@ newtype UrlParams = UrlParams Text
 instance FromJSON UrlParams where
   parseJSON = withObject "UrlParams" \o -> UrlParams <$> o .: "url"
 
-readPageTool :: Env -> Research -> (Text -> IO (Either Text Text)) -> LT.AgentTool UrlParams
-readPageTool env research fetchPage =
+readPageTool :: Env -> Research -> Reader -> LT.AgentTool UrlParams
+readPageTool env research reader =
   L.agentTool
     "read_page"
     "细读一个网页的正文：检索结果里的新闻、维基百科条目，或当日条目的原文地址。"
@@ -149,8 +158,11 @@ readPageTool env research fetchPage =
             Nothing -> do
               record research ("细读：" <> address)
               result <- case wikipediaPage address of
-                Just (lang, title) -> readWikipedia env.http 9000 lang title
-                Nothing -> fetchPage address
+                Just (lang, title) -> do
+                  fetched <- readWikipedia env.http 9000 lang title
+                  either (const (pure ())) (storeText reader address . (("标题：" <> title <> "\n\n") <>)) fetched
+                  pure fetched
+                Nothing -> readArticle reader address
               case result of
                 Left problem -> pure (LT.errorToolResult ("读取失败：" <> problem <> "。换一个网页读。"))
                 Right text -> do

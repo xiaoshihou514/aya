@@ -3,8 +3,17 @@ date := `TZ=Asia/Shanghai date +%F`
 default:
     @just --list
 
-today:
+# 出报，再做视频（新闻简报与深度报告）；视频没做成也照样以成功结束，定时任务仍会打开报纸
+today: paper
+    -cabal run aya -- video out/{{date}}
+
+# 只出报
+paper:
     cabal run aya -- --out out/{{date}} run
+
+# 用当天的一期做视频（经视频框架真真在远程机器上出片）
+video:
+    cabal run aya -- video out/{{date}}
 
 # 用 Chromium 打开最新一期的报纸（out/<日期>/report.pdf 里日期最新的一期）
 latest:
