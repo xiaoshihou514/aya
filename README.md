@@ -105,6 +105,7 @@ cabal run aya -- video $D                                 # 用这一期做两�
 cabal run aya -- video $D --only briefing --draft         # 只做简报，草稿：不真的配音、低分辨率，看画面与时长
 cabal run aya -- video $D --no-render                     # 只写分镜（video/<节目>/storyboard.json）
 cabal run aya -- video $D --rerender                      # 不调用模型，用已有的分镜重新出片（例如草稿看过以后）
+cabal run aya -- video $D --rerender --proof              # 同上，出片前先看图校对（只调用看图的模型）
 cabal run aya -- video $D --script $D/video/deep/storyboard.json   # 不调用模型，按给定的分镜出片
 cabal run aya -- smoke --speech                           # 检查视频的配音：在远程机器上真的合成一句
 ```
@@ -115,12 +116,14 @@ cabal run aya -- smoke --speech                           # 检查视频的配�
 
 `aya video 目录` 用出版目录里的 `edition.json` 做两个节目（`[video] programs`），两个节目同时撰稿，出片一次一个：
 
-- **新闻简报**（`briefing`，约 10 分钟，主播）：编导排串联单（要闻、各版要点、快讯、国际视野，每条分配秒数；全报头条与有伤亡的灾害必进要闻，单一国家或地区不超过四成）；撰稿按段分四批并行，把稿件改写成播音稿并设计画面（配图、数字卡、引语卡、文字卡、快讯列表）；本报评论由撰稿转述论点；片头、头版、提要与片尾由程序生成。句中的数字必须能在稿件原文里找到，否则退回重写；没有交稿的段落改为导语直读。
-- **深度报告**（`deep`，约 20 分钟，旁白；当期没有深度报道时跳过）：材料表是深度报道本身、它引用与细读过的网页（`research/` 里的全文）和相关稿件；总编导定提纲（4 到 6 个部分，至少一个“背景”部分讲历史沿革与制度背景，合计不少于四分之一）；章节撰稿并行写各部分，可以再检索、细读、从原文网页找图、做图表（当场核对出处）；统稿写冷开场、章节导语与结尾，删去重复；核查把含数字、引语、人名的句子逐句对照原文段落，保留、改写或删去。
+- **新闻简报**（`briefing`，约 10 分钟，主播）：编导先定今日主线（一句话，主播在头版画面上说出来），再排串联单（每条另写一个到维基共享资源找资料照片的检索词，原文网页的大图不到两张时程序按它补图；要闻 3 到 5 条、各版要点 3 到 5 条、快讯 3 到 4 条、国际视野 1 到 2 条，宁少勿多，每条分配秒数并写一句它和主线的关系或对观众的意义；与主线相关的稿件排在一起；全报头条与有伤亡的灾害必进要闻，单一国家或地区不超过四成）；撰稿按段分批并行（要闻每批最多两条，各版要点一批，快讯与国际视野一批；一批稿件多了，画面、节奏、出处的检查此起彼伏，撰稿常在轮数用完前交不了稿），每条只讲一两个要点，配音里的数字大约每 15 秒不超过一个（程序数，超了退回），开写之前程序先从每条稿件的原文网页找图，撰稿把稿件改写成播音稿并设计画面（照片、数字卡、引语卡、文字卡、快讯列表），有图的稿件必须有照片画面，连续的文字画面不超过 45 秒；本报评论由撰稿转述论点；片头、头版、提要、段落转场与片尾由程序生成。句中的数字必须能在稿件原文里找到，否则退回重写；没有交稿的段落改为导语直读（读满分配的秒数，有图时先配照片）。
+- **深度报告**（`deep`，约 20 分钟，旁白；当期没有深度报道时跳过）：材料表是深度报道本身、它引用与细读过的网页（`research/` 里的全文）和相关稿件；总编导先定主线（全片只回答的一个问题、看完要记住的一句结论、一条从冷开场贯穿到结尾的具体线索），再定提纲（4 到 6 个部分，每部分 2 到 5 分钟，是回答这个问题的一步：只讲 2 到 3 个要点，写明在主线上推进了什么、结尾抛给下一部分的问题；至少一个“背景”部分讲历史沿革与制度背景，合计不少于四分之一，并给每部分写到维基共享资源找照片的检索词）；程序同时从材料网页与维基共享资源找图，按部分分好（地图、旗帜不取，文件名、说明或作者显示是台湾当局官方的照片也不取；撰稿能看到共享资源的文件名与说明）；章节撰稿并行写各部分，只讲分到的要点，配音里的数字每分钟不超过 4.5 个（“背景”部分 6 个），每部分至少两个照片或图表画面（三分钟以上的三个），连续的文字画面中间不超过 70 秒、开头不超过 30 秒、结尾不超过 40 秒，“背景”部分要有大事记，可以再检索、细读、找图、做图表（当场核对出处）；统稿写冷开场（摆出线索、抛出全片的问题；字幕条写钩子句，按句换图）、章节导语（接住上一部分的问题，引出这一部分）与结尾（回答全片的问题、落回线索；开头几句配照片，每句带上画面的要点），删去重复与离主线太远的画面；核查把含数字、引语、人名的句子逐句对照原文段落，保留、改写（不能比原句长，免得画面那一步超出时长上限）或删去。
 
-画面模板、模板字段的上限、配音（音色、语速、读法词典）、出处检查与成片检查都在真真里，aya 只经它的 `scripts/remote` 调用远程机器上的 `zz`（JSON 进、JSON 出），远程机器的设置在 `~/.config/zhenzhen/remote.env`，不进本仓库。每期的素材与成片放在远程的 `$ZZ_HOME/<remote_dir>/<日期>/`，做完取回出版目录。默认在远程机器上用处理器配音；要用实验室的 GPU，把 `speech_backend` 改成 `command`，`speech_command` 写真真的 `examples/speech-ssh.sh` 与主机别名。
+图要过两道**看图**（`src/Aya/Video/Proof.hs`）。撰稿原本只看得到图的尺寸、署名与网页给的说明，看不到图里是什么（维基共享资源按“中国外交部记者会”检索，排在前面的常是台湾当局的记者会；新闻网页的分享图常压着别家电视台的台标）。所以撰稿之前先**预审**：程序找好的候选配图（简报每条稿件的图、深度报告的图库与深度报道的配图）逐张交给能看图的模型（`[[llm.proxies]]` 里写了 `images = true` 的模型，先主模型后备用模型），只查出版规范，不能播的不交给撰稿（撰稿再找图时也不列出），能播的在说明后面写上“图里是：……”，撰稿据此挑图。两个节目定稿之后、出片之前再**校对**：分镜里用到的每张照片连同用到它的每个画面的字幕、地点与配音再看一遍，预审判为不能播的直接去掉。不合出版规范的（“中华民国”旗帜与徽记、台湾当局官方场面、分裂标语、地图、血腥画面、其他电视台的台标等）全片去掉；图文不符的（人、地点或事件对不上）只从那个画面去掉。照片画面没有图了按步拆成主持卡。缩略图在 `video/<节目>/screen/`、`video/<节目>/proof/`，校对结论写进 `video/<节目>/proof.json`。没有能看图的模型时跳过并在日志里警告。用现成的分镜重新出片时默认不看图，加 `--proof` 补做。
 
-撰稿的写法见 [prompts/播音稿规范.md](prompts/播音稿规范.md)。智能体交的是“镜头”（模板、数据与逐句配音），程序拼成小分镜交给 `zz` 校验字段与字数、核对出处、逐句查播音稿，不合格的以问题清单退回。
+画面模板、模板字段的上限、配音（音色、语速、读法词典）、出处检查与成片检查都在真真里，aya 只经它的 `scripts/remote` 调用远程机器上的 `zz`（JSON 进、JSON 出），远程机器的设置在 `~/.config/zhenzhen/remote.env`，不进本仓库。每期的素材与成片放在远程的 `$ZZ_HOME/<remote_dir>/<日期>/`，做完取回出版目录。画面风格默认用真真的纸模沙盘（`look = "diorama"`：等轴测的纸板物件、立柱图表）。默认在远程机器上用处理器配音；要用实验室的 GPU，把 `speech_backend` 改成 `command`，`speech_command` 写真真的 `examples/speech-ssh.sh` 与主机别名。
+
+撰稿的写法见 [prompts/播音稿规范.md](prompts/播音稿规范.md)。智能体交的是“镜头”（模板、数据与逐句配音），程序拼成小分镜交给 `zz` 校验字段与字数、核对出处、逐句查播音稿，不合格的以问题清单退回。真真的质量提示里，日期当数字卡、大事记不到 3 条、各方说法只有一栏、文字卡一步超过 12 秒（只超出半秒以内的只作提醒）、主持卡没有文字或连着几张相同、字幕条写成段落名、同一张图 60 秒内重复、同一种文字卡连用四张以上，都作为问题退回；小图与照片画面连用只作提醒。照片接照片默认硬切，进入新的一章时程序改成叠化。定稿与出片后把质量提示的条数与节奏指标（非文字画面占比、照片数、最长的连续文字卡段、静止画面占比等，没达到目标的写进日志）记进 `step.video.json`，出片后另出一份联络表（每个画面每一步一格）取回到 `video/<节目>/sheet/`，看片之前先过一遍。
 
 ### 定时出报
 
@@ -190,7 +193,7 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 | 键 | 含义 |
 | --- | --- |
 | `llm.primary_model`、`llm.fallback_model` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:anthropic/claude-opus-5-5`（思考强度 xhigh）与 `local-proxy:gpt-5.6-luna`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
-| `[[llm.proxies]]` | OpenAI 兼容的反代：`id`、`base_url`（含 `/v1`）、`api_key_env`（不设置时不发送密钥）、`models`、`context_window`。`models` 的每一项可以只写编号，也可以写成 `{ id = …, reasoning = true }`，支持推理的模型按思考强度发送 `reasoning_effort` |
+| `[[llm.proxies]]` | OpenAI 兼容的反代：`id`、`base_url`（含 `/v1`）、`api_key_env`（不设置时不发送密钥）、`models`、`context_window`。`models` 的每一项可以只写编号，也可以写成 `{ id = …, reasoning = true, images = true }`，支持推理的模型按思考强度发送 `reasoning_effort`，`images = true` 的模型能收图片（视频的看图校对用它） |
 | `llm.thinking_level` | 推理模型的思考强度：`minimal`、`low`、`medium`、`high`、`xhigh` |
 | `llm.max_tokens`、`llm.timeout_ms`、`llm.max_retries` | 每次请求的输出上限、超时与重试 |
 | `window_hours` | 时间窗，默认 24 小时；只给日期的源按东八区日期判断 |
@@ -209,9 +212,9 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 | `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`；评论版的 `board`（版名）与 `page`（排在第几版）；本报评论的 `column`、`byline`、`min_chars`、`max_chars`；短评的 `short_commentaries`（篇数，0 表示不写，评论就排在头版底部）、`short_column`、`short_byline`、`short_min_chars`、`short_max_chars`；`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`search_budget`、`read_budget`（动笔前查背景）、`cliches`（不许出现的车轱辘话，出现就退回）、`model` |
 | `[copyedit]` | 语言编辑：`rules`（改稿要求）、`replace`（固定替换）、`concurrency`、`model` |
 | `style_file`、`template_file` | 写作规范与 Typst 模板 |
-| `[video]` | 视频：`programs`（`briefing`、`deep`）、`zhenzhen`（真真仓库，相对于本仓库）、`remote_dir`（远程工作目录下放每期素材与成片的目录）、`remote_concurrency`（同时登录远程机器的连接数）、`style_file`（播音稿规范）、`speech_backend`（`local` 或 `command`）、`speech_command`、`model`、`thinking_level` |
-| `[video.briefing]` | 新闻简报：`program`（节目名）、`target_minutes`、`tolerance`、`max_scene_seconds`（一个画面每一步的配音上限）、`image_budget`、`max_turns`、`timeout_minutes`、`model` |
-| `[video.deep]` | 深度报告：同上，另有 `outline_search_budget`、`outline_read_budget`（总编导）、`search_budget`、`read_budget`、`image_budget`、`chart_budget`、`preview_budget`（每部分的撰稿）、`fact_check`（逐句核查） |
+| `[video]` | 视频：`programs`（`briefing`、`deep`）、`zhenzhen`（真真仓库，相对于本仓库）、`remote_dir`（远程工作目录下放每期素材与成片的目录）、`remote_concurrency`（同时登录远程机器的连接数）、`style_file`（播音稿规范）、`speech_backend`（`local` 或 `command`）、`speech_command`、`look`（画面风格：`flat` 平面或 `diorama` 纸模沙盘，写进每部分镜，重新出片时也用它）、`model`、`thinking_level` |
+| `[video.briefing]` | 新闻简报：`program`（节目名）、`target_minutes`、`tolerance`、`max_scene_seconds`（一个画面每一步的配音上限；文字卡一步超过 12 秒算静止画面，所以默认 11）、`image_budget`（撰稿另找图的次数）、`commons_images`（原文网页的图不够时从维基共享资源补几张资料照片，0 不用）、`max_turns`、`timeout_minutes`、`model` |
+| `[video.deep]` | 深度报告：同上，另有 `outline_search_budget`、`outline_read_budget`（总编导）、`search_budget`、`read_budget`、`image_budget`、`chart_budget`、`preview_budget`（每部分的撰稿）、`commons_images`（每个检索词从维基共享资源取几张照片，0 不用）、`fact_check`（逐句核查） |
 
 流水线各步都有 `max_turns`、`timeout_minutes`，以及可选的 `model`（不写时用主模型）。
 
@@ -257,6 +260,6 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 - `report.pdf`、`report.md`：报纸版与 Markdown 版；
 - `research/`：深度报道、评论与视频细读过的网页全文（`<散列>.txt`）与索引 `index.json`，视频的深度报告做出处检查时用；
 - `briefing.mp4`、`deep.mp4`：两个视频节目，各带字幕（`.srt`）、封面（`.jpg`）与章节（`.chapters.txt`）；
-- `video/<节目>/`：分镜 `storyboard.json`、中间结果（简报的串联单，深度报告的提纲、材料表、存疑句与核查结论）、真真的成片检查 `check.json`、时间线与出片记录；`video/frontpage.png` 是头版图；
-- `step.video.json`：视频的记录：各智能体的模型与词元、成片时长、配音与成片检查的结果；
+- `video/<节目>/`：分镜 `storyboard.json`、中间结果（简报的串联单，深度报告的提纲、材料表、图库、存疑句与核查结论）、真真的成片检查 `check.json`、时间线、出片记录与联络表 `sheet/`；`video/frontpage.png` 是头版图；
+- `step.video.json`：视频的记录：各智能体的模型与词元、成片时长、配音与成片检查的结果、质量提示的条数与节奏指标（定稿时按估计时长、出片后按实际时长）；
 - `run.log`：运行日志。

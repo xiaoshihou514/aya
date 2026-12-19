@@ -16,6 +16,7 @@ module Aya.Runtime (
   stepReport,
   withFallback,
   runAgent,
+  runAgentWith,
 
   -- * 工具
   compiled,
@@ -210,7 +211,11 @@ withFallback env label attempt check = do
 
 -- | 运行一次智能体：提示一次；没有提交时再催一次。整体有时限。
 runAgent :: Env -> Limits -> Text -> (Text, AI.Model) -> Text -> [LT.SomeTool] -> Text -> Text -> IORef (Maybe a) -> IO (Run a)
-runAgent env limits label (name, model) system tools prompt nudge slot = do
+runAgent env limits label model system tools prompt = runAgentWith env limits label model system tools prompt []
+
+-- | 同 'runAgent'，第一次提示附上几张图（base64 的 JPEG 或 PNG）；模型要能看图。
+runAgentWith :: Env -> Limits -> Text -> (Text, AI.Model) -> Text -> [LT.SomeTool] -> Text -> [AI.ImageContent] -> Text -> IORef (Maybe a) -> IO (Run a)
+runAgentWith env limits label (name, model) system tools prompt images nudge slot = do
   let options :: L.AgentOptions Void
       options =
         (L.defaultOptions env.access.streamFn)
@@ -237,22 +242,22 @@ runAgent env limits label (name, model) system tools prompt nudge slot = do
       logLine logger pulse warn ("模型服务返回 HTTP " <> tshow response.status <> "，按重试设置重试")
   say logger ("开始，模型 " <> name)
   let -- 提示一次；模型中途没有响应、被看门狗中断时，接着已有的进度再提示，最多两次。
-      ask text retries = do
+      ask text attached retries = do
         writeIORef pulse.stalled False
-        L.prompt agent (L.TextPrompt text [])
+        L.prompt agent (L.TextPrompt text attached)
         wasStalled <- readIORef pulse.stalled
         submitted <- readIORef slot
         when (wasStalled && isNothing submitted && retries > (0 :: Int)) do
           warn logger "接着刚才的进度重试"
-          ask "上一次请求长时间没有响应，已经中断。请接着刚才的进度继续完成任务，已经做过的检索与阅读不必重复。" (retries - 1)
+          ask "上一次请求长时间没有响应，已经中断。请接着刚才的进度继续完成任务，已经做过的检索与阅读不必重复。" [] (retries - 1)
   outcome <- withAsync (heartbeat logger pulse env.config.stallSeconds (L.abort agent)) \_ -> try . timeout (limits.minutes * 60 * 1_000_000) $ do
-    ask prompt 2
+    ask prompt images 2
     submitted <- readIORef slot
     when (isNothing submitted) do
       -- 催交只再给两轮：仍不提交就算不合格，换备用模型。轮数上限按每次提示重新计数。
       L.setTurnLimit agent (Just 2)
       warn logger "没有提交，催一次"
-      ask nudge 1
+      ask nudge [] 1
   state <- L.agentState agent
   value <- readIORef slot
   let usages = [message.usage | AI.MAssistant message <- state.messages]

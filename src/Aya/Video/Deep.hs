@@ -2,12 +2,17 @@
 
 1. 材料表（A4）：深度报道本身（F1）、它引用与细读过的网页（研究目录里的全文，M01…）、
    相关稿件（A05…）。没有全文的引用列为“未读”，智能体可以细读后补进材料表。
-2. 总编导（A5）定提纲：片名、冷开场、4～6 个部分（标题、问题、类型、要点、材料、秒数、画面）。
-   观众多是中国大陆的观众，对别国的政体、政党、选举制度与近现代史未必了解，
-   提纲至少要有一个“背景”部分，合计不少于各部分时长的四分之一。
+2. 总编导（A5）定提纲：片名、冷开场、4～6 个部分（标题、问题、类型、要点、材料、秒数、画面、
+   到维基共享资源找照片的检索词）。观众多是中国大陆的观众，对别国的政体、政党、选举制度与近现代史
+   未必了解，提纲至少要有一个“背景”部分，合计不少于各部分时长的四分之一。
+   总编导定提纲的同时，程序从材料的原文网页找图；提纲定了以后再按检索词从维基共享资源找照片，
+   做成图库按部分分好（E2）。
 3. 章节撰稿（A6）并行写各部分的镜头：逐句配音带出处，画面用图片、数字卡、图表、大事记、
-   引语与各方说法。程序逐句查播音稿与句中数字；数字对不上原文的句子记为存疑，交给核查。
-4. 统稿（A7）写冷开场、各部分的章节导语与结尾，删去重复，改顺衔接，不加新数字。
+   引语与各方说法。程序逐句查播音稿与句中数字，并按真真的质量提示退回（日期数字卡、太短的大事记、
+   长时间不动的文字卡等）；每部分至少两个照片或图表画面，“背景”部分要有大事记（E1）。
+   数字对不上原文的句子记为存疑，交给核查。
+4. 统稿（A7）写冷开场（字幕条写钩子句）、各部分的章节导语与结尾（每句带要点，上画面），
+   删去重复，改顺衔接，不加新数字。
 5. 核查（A8）逐句对照原文段落（程序从材料里检索出最相关的几段）：保留、删去或改写。
 -}
 module Aya.Video.Deep (makeDeep) where
@@ -17,17 +22,16 @@ import Aya.Collect (Collection (..))
 import Aya.Config (Config (..), DeepConfig (..), VideoConfig (..))
 import Aya.Edition
 import Aya.Runtime
+import Aya.Log (say, warn)
 import Aya.Search (hostOf, readWikipedia, wikipediaPage)
 import Aya.Steps.Common (articleIndex, articleText)
 import Aya.Steps.Research (Research (..), excluded, newResearch, searchTools)
 import Aya.Types (Item (..))
 import Aya.Video.Shots
-import Control.Concurrent.Async (forConcurrently, mapConcurrently)
-import Control.Monad (forM, forM_)
+import Control.Concurrent.Async (concurrently, forConcurrently, mapConcurrently, wait, withAsync)
+import Control.Monad (forM, forM_, mfilter)
 import Data.Aeson
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Char (isDigit, isSpace)
-import Data.Foldable (toList)
 import Data.IORef
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
@@ -148,13 +152,27 @@ makeDeep env studio reader edition trail = case edition.features of
   [] -> pure Made{board = Nothing, reports = [], notes = ["深度报告：本期没有深度报道，不做。"], extras = []}
   feature : _ -> do
     desk <- newDesk env studio reader edition feature trail
-    (outline, outlineReport) <- runOutline env desk feature
-    let images = assignImages edition feature outline
-    parts <- forConcurrently (zip [1 ..] outline.parts) \(k, plan) -> runPart env desk feature outline images k plan
+    initial <- readIORef desk.materials
+    -- 总编导定提纲的同时，从材料的原文网页找图；提纲里新读的材料与维基共享资源随后再找。
+    (outline, outlineReport, gallery) <- withAsync (harvestMaterials desk initial) \early -> do
+      (outline, outlineReport) <- runOutline env desk feature
+      now <- readIORef desk.materials
+      (later, commons) <-
+        concurrently
+          (harvestMaterials desk [m | m <- now, m.materialId `notElem` map (.materialId) initial])
+          (harvestCommons env desk outline)
+      fromMaterials <- (`Map.union` later) <$> wait early
+      byUrl <- readIORef desk.byUrl
+      let assigned = assignGallery edition feature outline byUrl fromMaterials commons
+      -- 撰稿之前先看图：不能播的不给撰稿，能播的写上图里是什么。
+      keep <- screened studio (["img-F1" | isJust feature.image] <> map fst (concat (Map.elems assigned.byPart) <> assigned.spare))
+      pure (outline, outlineReport, Gallery{byPart = Map.map (mapMaybe keep) assigned.byPart, spare = mapMaybe keep assigned.spare, commons = assigned.commons})
+    say studio.logger ("深度报告图库：" <> tshow (sum (map length (Map.elems gallery.byPart)) + length gallery.spare) <> " 张（" <> T.intercalate "，" ["第 " <> tshow k <> " 部分 " <> tshow (length xs) | (k, xs) <- Map.toList gallery.byPart] <> "，备用 " <> tshow (length gallery.spare) <> "）" <> (if gallery.commons > 0 then "，其中维基共享资源 " <> tshow gallery.commons <> " 张" else ""))
+    parts <- forConcurrently (zip [1 ..] outline.parts) \(k, plan) -> runPart env desk feature outline gallery k plan
     let written = [(k, plan, scenes) | ((scenes, _, _), (k, plan)) <- zip parts (zip [1 :: Int ..] outline.parts)]
         doubts = concat [d | (_, d, _) <- parts]
-    (edit, editReport) <- runEdit env desk feature outline written
-    let edited = applyEdit outline.filmTitle edit written
+    (edit, editReport) <- runEdit env desk feature outline gallery written
+    let edited = applyEdit (stepChars cfg) outline.filmTitle edit written
     (verdicts, checkReports) <-
       if cfg.factCheck then runFactCheck env desk edited doubts else pure ([], [])
     let checked = applyVerdicts verdicts edited
@@ -164,6 +182,7 @@ makeDeep env studio reader edition trail = case edition.features of
           [ "参考资料 " <> tshow (length materials) <> " 份" <> (if cfg.factCheck then "；核查 " <> tshow (length verdicts) <> " 句，删改 " <> tshow changed <> " 句" else "")
           , modelCredit ([outlineReport] <> [r | (_, _, r) <- parts] <> [editReport])
           ]
+            <> ["部分照片来自维基共享资源，按各自的许可使用" | gallery.commons > 0]
         board = withCredits credits (assemble env (T.pack (show studio.day)) outline checked materials)
     let reports = [outlineReport] <> [r | (_, _, r) <- parts] <> [editReport] <> checkReports
     pure
@@ -176,6 +195,7 @@ makeDeep env studio reader edition trail = case edition.features of
         , extras =
             [ ("outline.json", toJSON outline)
             , ("materials.json", toJSON materials)
+            , ("gallery.json", object ["parts" .= Map.mapKeys tshow gallery.byPart, "spare" .= gallery.spare])
             , ("doubts.json", toJSON [object ["scene" .= d.sceneId, "text" .= d.text, "reason" .= d.reason] | d <- doubts])
             , ("fact-check.json", toJSON verdicts)
             ]
@@ -205,6 +225,14 @@ data PartPlan = PartPlan
   , sources :: [Text]
   , seconds :: Double
   , visuals :: [Text]
+  , imageQueries :: [Text]
+  -- ^ 到维基共享资源找照片的检索词。
+  , advances :: Text
+  -- ^ 这一部分在主线上推进了什么。
+  , points :: [Text]
+  -- ^ 这一部分只讲的两三个要点。
+  , handOff :: Text
+  -- ^ 结尾抛给下一部分（最后一部分：抛给结尾）的问题。
   }
 
 instance FromJSON PartPlan where
@@ -217,12 +245,31 @@ instance FromJSON PartPlan where
       <*> o .: "materials"
       <*> o .: "seconds"
       <*> o .:? "visuals" .!= []
+      <*> o .:? "image_queries" .!= []
+      <*> o .:? "advances" .!= ""
+      <*> o .:? "points" .!= []
+      <*> o .:? "hand_off" .!= ""
 
 instance ToJSON PartPlan where
-  toJSON p = object ["title" .= p.title, "question" .= p.question, "kind" .= p.kind, "brief" .= p.brief, "materials" .= p.sources, "seconds" .= p.seconds, "visuals" .= p.visuals]
+  toJSON p = object ["title" .= p.title, "question" .= p.question, "kind" .= p.kind, "advances" .= p.advances, "points" .= p.points, "hand_off" .= p.handOff, "brief" .= p.brief, "materials" .= p.sources, "seconds" .= p.seconds, "visuals" .= p.visuals, "image_queries" .= p.imageQueries]
+
+{- | 全片的主线：只回答一个问题，看完记住一句结论，一条具体的线索从冷开场贯穿到结尾。
+-}
+data Spine = Spine
+  { question :: Text
+  , answer :: Text
+  , thread :: Text
+  }
+
+instance FromJSON Spine where
+  parseJSON = withObject "Spine" \o -> Spine <$> o .: "question" <*> o .: "answer" <*> o .: "thread"
+
+instance ToJSON Spine where
+  toJSON s = object ["question" .= s.question, "answer" .= s.answer, "thread" .= s.thread]
 
 data Outline = Outline
   { filmTitle :: Text
+  , spine :: Spine
   , coldOpen :: Text
   , parts :: [PartPlan]
   , ending :: Text
@@ -230,16 +277,33 @@ data Outline = Outline
 
 instance FromJSON Outline where
   parseJSON = withObject "Outline" \o ->
-    Outline <$> o .: "title" <*> o .: "cold_open" <*> o .: "parts" <*> o .: "ending"
+    Outline <$> o .: "title" <*> o .:? "spine" .!= Spine "" "" "" <*> o .: "cold_open" <*> o .: "parts" <*> o .: "ending"
 
 instance ToJSON Outline where
-  toJSON o = object ["title" .= o.filmTitle, "cold_open" .= o.coldOpen, "parts" .= o.parts, "ending" .= o.ending]
+  toJSON o = object ["title" .= o.filmTitle, "spine" .= o.spine, "cold_open" .= o.coldOpen, "parts" .= o.parts, "ending" .= o.ending]
 
 partKinds :: [Text]
 partKinds = ["由头", "背景", "各方", "影响", "前景", "其他"]
 
 visualKinds :: [Text]
 visualKinds = ["story", "figures", "chart", "timeline", "quote", "voices", "anchor"]
+
+-- | 配音里每分钟最多几个数字（连续的阿拉伯数字算一个，日期、年份也算）；“背景”部分讲历史，宽一些。
+numbersPerMinute, backgroundNumbersPerMinute :: Double
+numbersPerMinute = 4.5
+backgroundNumbersPerMinute = 6
+
+-- | 写进提示词的数：整数不带小数点。
+number :: Double -> Text
+number x = if x == fromIntegral (round x :: Int) then tshow (round x :: Int) else tshow x
+
+-- | 句中的数字，每段连续的阿拉伯数字（含小数点）算一个，重复的也算。
+digitRuns :: Text -> [Text]
+digitRuns t = filter (T.any isDigit) (T.split (\c -> not (isDigit c || c == '.')) t)
+
+-- | 一步的配音最多几个字：按每秒约 3.7 字留点余量，估计的秒数超过 12 秒文字卡就算静止。
+stepChars :: DeepConfig -> Int
+stepChars cfg = floor (cfg.maxSceneSeconds * 3.7)
 
 -- | 片头、冷开场、章节卡、资料卡与片尾大约占的秒数。
 fixedSeconds :: Int -> Double
@@ -267,20 +331,29 @@ outlineSystem env =
     , ""
     , "全片结构：片头 → 冷开场（约 25 秒，用一个最抓人的事实或场景开场）→ 4 到 6 个部分（每部分前有章节卡，写部分标题与一个问题）→ 结尾（约 30 秒）→ 资料卡 → 片尾。"
     , ""
+    , "先定主线，再排各部分。观众反映以前的片子信息太多、没有主线、各部分各讲各的，串不起来，看着累也无聊。这一次："
+    , "· spine.question：全片只回答一个问题（不超过 30 字），观众能用一句话复述。例如“日本为什么敢把核潜艇写进文件，却不敢碰‘不运进’？”，而不是“日本安保政策的方方面面”。"
+    , "· spine.answer：看完全片，观众应当记住的一句话结论（不超过 60 字）。"
+    , "· spine.thread：贯穿全片的一条具体线索（不超过 40 字）：一句原话、文件里的一行字、一个人、一个地方或一个数字。冷开场把它摆出来，各部分在关键处回扣它，结尾落回它。"
+    , "· 每个部分都是回答这个问题的一步：advances 写这一部分推进了什么（不超过 40 字）；hand_off 写这一部分结尾抛出的问题（不超过 30 字），下一部分正好接着回答；最后一部分的 hand_off 引向结尾。各部分连起来读，应当是一条完整的论证，而不是几篇并列的短文。"
+    , "· 少而透：每部分只讲 2 到 3 个要点（points，每条不超过 30 字）。一个要点讲清楚来龙去脉、配一个具体的例子、场景或人物，比罗列五个事实好。和主线无关的事实，即使材料里有、即使有新闻价值，也不讲。"
+    , "· 数字与人名要节制：每部分要观众记住的数字不超过 3 个，新出场的人物不超过 3 个；年代多的背景交给大事记画面，配音只讲转折点。"
+    , ""
     , "观众：多是中国大陆的观众，关心东北亚、东南亚与中亚，但对别国的政体、政党、选举制度、近现代史与社会结构未必了解。比如讲马来西亚的政局，观众可能不知道马来西亚有哪些主要政党、各自代表谁、选举怎样进行、执政联盟怎样分合。所以："
     , "· 至少要有一个 kind 为“背景”的部分，专门讲历史沿革与制度背景（政体与选举制度、主要政党或势力的来历与主张、关键人物的履历、问题是怎样一步步形成的、过去几十年的转折），“背景”部分合计不少于各部分总时长的四分之一；"
-    , "· 背景要服务于理解今天的新闻：讲到今天这件事为什么会发生、各方为什么这样做为止，不写成百科全书；"
+    , "· 背景要服务于主线：只讲理解全片问题必需的那几步，讲到今天这件事为什么会发生、各方为什么这样做为止，不写成百科全书；"
     , "· 其他部分第一次提到的政党、机构、制度、人物，也要交代一两句。"
     , ""
-    , "各部分的类型（kind）：由头（新闻本身与它为什么重要）、背景（历史沿革与制度背景）、各方（各方立场与利益）、影响（对本地区、对中国、对普通人的影响）、前景、其他。一般按由头、背景、各方、影响、前景的顺序，可以合并或调整。"
+    , "各部分的类型（kind）：由头（新闻本身与它为什么重要）、背景（历史沿革与制度背景）、各方（各方立场与利益）、影响（对本地区、对中国、对普通人的影响）、前景、其他。顺序按回答主线问题的逻辑排，不必套用固定顺序；类型相近的合并成一部分。"
     , ""
     , "提纲的要求："
     , "1. title 是片名，不超过 24 字；每部分的 title 不超过 14 字，question 是这一部分回答的问题，不超过 30 字。"
-    , "2. 每部分的 brief 写清楚要讲哪些事实、用哪些材料，避免各部分重复。"
+    , "2. 每部分的 brief 不超过 200 字：写这几个要点怎么讲、用哪个例子、用哪些材料，避免各部分重复；不要写成事实清单。"
     , "3. 每部分至少指定两份材料（materials 写材料编号）。材料不够时先用 search_news、search_wikipedia 检索、用 read_page 细读，读到的网页会登记为新材料；尤其是背景部分，可以多读维基百科的相关条目（政党、选举、历史事件、人物）。"
-    , "4. 画面（visuals）：至少一个部分有大事记（timeline），至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；能找到图片的用 story，有分量的原话用 quote，各方说法用 voices。"
-    , "5. 各部分秒数合计约 " <> tshow (round (cfg.targetMinutes * 60 - fixedSeconds 5) :: Int) <> " 秒（全片 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，减去片头、冷开场、章节卡、结尾等约 " <> tshow (round (fixedSeconds 5) :: Int) <> " 秒），每部分 120 到 360 秒。"
-    , "6. cold_open 写冷开场用什么事实开场；ending 写结尾落在哪里（不加新事实）。"
+    , "4. 画面（visuals）：电视靠画面说话，每个部分至少要有两个照片或图表画面（story、chart）。至少一个部分有大事记（timeline），“背景”部分一定要有；至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；有分量的原话用 quote，各方说法用 voices。"
+    , "   image_queries：每部分写 1 到 2 个到维基共享资源（Wikimedia Commons）找照片的检索词，用英文或当地文字，写具体的地方、设施、人物或场景（例如“Toktogul Dam”“Bishkek thermal power plant”“Shavkat Mirziyoyev”），不要写抽象的概念；程序按它找照片分给这一部分。不要找地图。不要检索中国的机构、会议与官员（例如“中国外交部记者会”）：维基共享资源上同名的照片多是台湾当局的，中方的画面用本报配图与材料网页里的图。"
+    , "5. 各部分秒数合计约 " <> tshow (round (cfg.targetMinutes * 60 - fixedSeconds 5) :: Int) <> " 秒（全片 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，减去片头、冷开场、章节卡、结尾等约 " <> tshow (round (fixedSeconds 5) :: Int) <> " 秒），每部分 120 到 300 秒。时间多花在把要点讲透上，不要拿更多事实去填；配图少、只能靠大事记与图表撑画面的部分（常常是“背景”）不要超过 240 秒，宁可拆成两部分。"
+    , "6. cold_open 写冷开场怎样摆出线索（thread）、引出全片的问题；ending 写结尾怎样回答全片的问题（spine.answer）、落回线索（不加新事实）。"
     , "最后调用一次 submit_outline 交稿；没有通过检查时按问题清单改正后重交。"
     ]
       <> policyLines env.config
@@ -309,7 +382,16 @@ outlineTool env desk slot =
   schema =
     objectOf
       [ ("title", S.Required (stringField "片名，不超过 24 字"))
-      , ("cold_open", S.Required (stringField "冷开场用什么事实开场"))
+      , ( "spine"
+        , S.Required
+            ( objectOf
+                [ ("question", S.Required (stringField "全片只回答的一个问题，不超过 30 字"))
+                , ("answer", S.Required (stringField "看完全片观众应当记住的一句话结论，不超过 60 字"))
+                , ("thread", S.Required (stringField "贯穿全片的一条具体线索：一句原话、一行字、一个人、一个地方或一个数字，不超过 40 字"))
+                ]
+            )
+        )
+      , ("cold_open", S.Required (stringField "冷开场怎样摆出线索、引出全片的问题"))
       , ( "parts"
         , S.Required
             ( arrayOf
@@ -317,34 +399,49 @@ outlineTool env desk slot =
                     [ ("title", S.Required (stringField "部分标题，不超过 14 字"))
                     , ("question", S.Required (stringField "这一部分回答的问题，不超过 30 字"))
                     , ("kind", S.Required (choice partKinds "类型"))
-                    , ("brief", S.Required (stringField "要讲哪些事实、用哪些材料"))
+                    , ("advances", S.Required (stringField "这一部分在主线上推进了什么，不超过 40 字"))
+                    , ("points", S.Required (arrayOf (stringField "一个要点，不超过 30 字") 2 "只讲的 2 到 3 个要点"))
+                    , ("hand_off", S.Required (stringField "结尾抛给下一部分的问题（最后一部分：引向结尾），不超过 30 字"))
+                    , ("brief", S.Required (stringField "这几个要点怎么讲、用哪个例子、用哪些材料，不超过 200 字"))
                     , ("materials", S.Required (arrayOf (stringField "材料编号") 2 "用到的材料"))
                     , ("seconds", S.Required (S.num S.defaultNumberOptions{S.numberAnnotations = annotated "秒数"}))
                     , ("visuals", S.Optional (arrayOf (choice visualKinds "画面模板") 0 "打算用的画面"))
+                    , ("image_queries", S.Optional (arrayOf (stringField "检索词，英文或当地文字，写具体的地方、设施、人物或场景") 0 "到维基共享资源找照片的检索词，1 到 2 个"))
                     ]
                 )
                 4
-                "各部分，按先后"
+                "各部分，按先后，4 到 6 个"
             )
         )
-      , ("ending", S.Required (stringField "结尾落在哪里"))
+      , ("ending", S.Required (stringField "结尾怎样回答全片的问题、落回线索"))
       ]
 
 outlineProblems :: Env -> Map.Map Text Text -> Outline -> [Text]
 outlineProblems env texts o =
   [ "片名有 " <> tshow (T.length o.filmTitle) <> " 字，不超过 24 字" | T.length o.filmTitle > 24 ]
     <> [ "要有 4 到 6 个部分" | n < 4 || n > 6 ]
+    <> [ "spine 的 " <> field <> " 不能空" | (field, v) <- [("question", o.spine.question), ("answer", o.spine.answer), ("thread", o.spine.thread)], T.null (T.strip v) ]
+    <> [ "spine.question 有 " <> tshow (T.length o.spine.question) <> " 字，不超过 30 字：全片只回答一个问题" | T.length o.spine.question > 30 ]
+    <> [ "spine.answer 有 " <> tshow (T.length o.spine.answer) <> " 字，不超过 60 字" | T.length o.spine.answer > 60 ]
+    <> [ "spine.thread 有 " <> tshow (T.length o.spine.thread) <> " 字，不超过 40 字" | T.length o.spine.thread > 40 ]
     <> concat
       [ [ "第 " <> tshow k <> " 部分的标题“" <> p.title <> "”超过 14 字" | T.length p.title > 14 ]
           <> [ "第 " <> tshow k <> " 部分的问题超过 30 字" | T.length p.question > 30 ]
           <> [ "第 " <> tshow k <> " 部分的材料 " <> m <> " 不在材料表里（未读的引用要先 read_page）" | m <- p.sources, not (Map.member m texts) ]
           <> [ "第 " <> tshow k <> " 部分至少要两份材料" | length (nub p.sources) < 2 ]
-          <> [ "第 " <> tshow k <> " 部分 " <> tshow (round p.seconds :: Int) <> " 秒，应在 120 到 360 秒之间" | p.seconds < 120 || p.seconds > 360 ]
+          <> [ "第 " <> tshow k <> " 部分 " <> tshow (round p.seconds :: Int) <> " 秒，应在 120 到 300 秒之间" | p.seconds < 120 || p.seconds > 300 ]
+          <> [ "第 " <> tshow k <> " 部分要有 2 到 3 个要点（points），现在 " <> tshow (length p.points) <> " 个：只讲最要紧的" | length p.points < 2 || length p.points > 3 ]
+          <> [ "第 " <> tshow k <> " 部分的要点“" <> clip 20 pt <> "”超过 30 字" | pt <- p.points, T.length pt > 30 ]
+          <> [ "第 " <> tshow k <> " 部分要写 advances（在主线上推进了什么）" | T.null (T.strip p.advances) ]
+          <> [ "第 " <> tshow k <> " 部分要写 hand_off（结尾抛给下一部分的问题）" | T.null (T.strip p.handOff) ]
+          <> [ "第 " <> tshow k <> " 部分的 brief 有 " <> tshow (T.length p.brief) <> " 字，不超过 200 字：写要点怎么讲，不要罗列事实" | T.length p.brief > 240 ]
       | (k, p) <- zip [1 :: Int ..] o.parts
       ]
     <> [ "至少要有一个“背景”部分，专讲历史沿革与制度背景" | null background ]
     <> [ "“背景”部分合计 " <> tshow (round backgroundSeconds :: Int) <> " 秒，不到各部分总时长的四分之一（" <> tshow (round (total / 4) :: Int) <> " 秒）" | not (null background), backgroundSeconds < total / 4 ]
     <> [ "至少一个部分要有大事记（visuals 里写 timeline）" | "timeline" `notElem` allVisuals ]
+    <> [ "“背景”部分“" <> p.title <> "”要有大事记（visuals 里写 timeline）" | p <- background, "timeline" `notElem` p.visuals ]
+    <> [ "第 " <> tshow k <> " 部分要写 1 到 2 个 image_queries（到维基共享资源找照片的检索词）" | cfg.commonsImages > 0, (k, p) <- zip [1 :: Int ..] o.parts, null (filter (not . T.null . T.strip) p.imageQueries) ]
     <> [ "至少一个部分要有图表或数字卡（chart 或 figures）" | not (any (`elem` allVisuals) ["chart", "figures"]) ]
     <> [ "各部分共 " <> tshow (round total :: Int) <> " 秒，应在 " <> tshow (round low :: Int) <> " 到 " <> tshow (round high :: Int) <> " 秒之间" | n >= 4, total < low || total > high ]
  where
@@ -375,6 +472,7 @@ fallbackOutline env desk feature = do
   pure
     Outline
       { filmTitle = clip 24 feature.headline
+      , spine = Spine{question = clip 30 feature.headline, answer = clip 60 (headOr feature.headline (sentencesOf feature.summary)), thread = clip 40 feature.headline}
       , coldOpen = "用提要的第一句开场"
       , parts =
           [ PartPlan
@@ -385,6 +483,10 @@ fallbackOutline env desk feature = do
               , sources = "F1" : others
               , seconds = s
               , visuals = ["timeline" | k == 2, length feature.timeline >= 2]
+              , imageQueries = []
+              , advances = clip 40 c.heading
+              , points = [clip 30 c.heading]
+              , handOff = ""
               }
           | (k, c, s) <- zip3 [1 :: Int ..] chapters seconds
           ]
@@ -392,23 +494,90 @@ fallbackOutline env desk feature = do
       }
 
 --------------------------------------------------------------------------------
--- 图片的分配
+-- 图库（E2）
 --------------------------------------------------------------------------------
 
-{- | 本报的图片（深度报道与相关稿件的配图）先分给各部分：每张只给一个部分，免得全片用超两次。
-深度报道的配图留给冷开场。
+-- | 图库：分给各部分的图（编号，给撰稿看的一行说明）、没分出去的备用图（冷开场与结尾可用）。
+data Gallery = Gallery
+  { byPart :: Map.Map Int [(Text, Text)]
+  , spare :: [(Text, Text)]
+  , commons :: Int
+  -- ^ 其中来自维基共享资源的张数。
+  }
+
+-- | 从材料的原文网页找图（每份最多 3 张）。只留这次新登记的，转载的同一张图不重复。
+harvestMaterials :: Desk -> [Material] -> IO (Map.Map Text [Found])
+harvestMaterials desk ms =
+  Map.fromList <$> forConcurrently [(m, u) | m <- ms, Just u <- [m.url]] \(m, u) -> do
+    -- 材料的日期不知道，不给 date：正文里的图按地址里的日期与网页地址的日期比。
+    outcome <- findImages desk.studio (object ["url" .= u, "media" .= fitText 16 m.media, "max" .= (3 :: Int)])
+    pure (m.materialId, either (const []) (\(found, _) -> [f | f <- found, f.fresh]) outcome)
+
+{- | 按提纲的检索词从维基共享资源找照片：每部分最多两个检索词，每个取 @commons_images@ 张，
+署名写作者与许可。
 -}
-assignImages :: Edition -> Feature -> Outline -> Map.Map Int [(Text, Text)]
-assignImages edition feature outline =
-  Map.fromListWith (flip (<>)) [(k, [img]) | (k, img) <- zip (cycle [1 .. max 1 (length outline.parts)]) articleImages]
+harvestCommons :: Env -> Desk -> Outline -> IO (Map.Map Int [Found])
+harvestCommons env desk outline
+  | cfg.commonsImages <= 0 = pure Map.empty
+  | otherwise =
+      Map.fromList <$> forConcurrently (zip [1 :: Int ..] outline.parts) \(k, plan) -> do
+        found <- forM (take 2 (nub [q | q <- map T.strip plan.imageQueries, not (T.null q)])) \query -> do
+          hits <- commonsPhotos env.http desk.studio cfg.commonsImages query
+          case hits of
+            Left why -> do
+              warn desk.studio.logger ("维基共享资源检索“" <> query <> "”没有做成：" <> why)
+              pure []
+            Right fs -> pure fs
+        pure (k, concat found)
  where
+  cfg = env.config.video.deep
+
+{- | 把图分给各部分，每张只给一个部分（全片同一张图最多用两次，60 秒内不重复）：
+维基共享资源的照片给检索它的部分；材料网页的图给用到这份材料的部分（几个部分都用时轮流分）；
+没人用的材料的图先补给图少的部分，补到每部分 3 张，剩下的备用。本报的配图（相关稿件）只在它的
+原文网页没有找到图时才放进来，免得同一张图换个编号出现两次。深度报道的配图留给冷开场。
+-}
+assignGallery :: Edition -> Feature -> Outline -> Map.Map Text Text -> Map.Map Text [Found] -> Map.Map Int [Found] -> Gallery
+assignGallery edition feature outline byUrl fromMaterials fromCommons =
+  Gallery{byPart = Map.map (map entry) final, spare = map entry leftover, commons = sum (map length (Map.elems fromCommons))}
+ where
+  n = max 1 (length outline.parts)
+  partsUsing m = [k | (k, p) <- zip [1 :: Int ..] outline.parts, m `elem` p.sources]
+  direct =
+    Map.fromListWith (flip (<>)) $
+      [(k, fs) | (k, fs) <- Map.toList fromCommons]
+        <> [ (ks !! (i `mod` length ks), [f])
+           | (m, fs) <- Map.toList materials
+           , let ks = partsUsing m
+           , not (null ks)
+           , (i, f) <- zip [0 :: Int ..] fs
+           ]
+  unused = [f | (m, fs) <- Map.toList materials, null (partsUsing m), f <- fs]
+  -- 深度报道的配图（img-F1，留给开场）多半就取自材料网页：同一来源、长宽比相同的，算同一张，不进图库。
+  materials = Map.map (filter (not . sameAsFeature)) fromMaterials
+  sameAsFeature f = case feature.image of
+    Just pic
+      | pic.credit == f.credit
+      , pic.height > 0
+      , f.height > 0 ->
+          abs (fromIntegral pic.width / fromIntegral pic.height - fromIntegral f.width / fromIntegral f.height :: Double) < 0.02
+    _ -> False
   index = articleIndex edition
-  articleImages =
-    [ ("img-" <> key, a.headline)
+  harvested = Map.keysSet (Map.filter (not . null) fromMaterials)
+  paper =
+    [ Found{key = "img-" <> key, url = "", credit = pic.credit, width = pic.width, height = pic.height, caption = a.headline, small = pic.width < 800, fresh = True}
     | key <- feature.related
     , Just (_, a) <- [Map.lookup key index]
-    , isJust a.image
+    , Just pic <- [a.image]
+    , not (any (\c -> maybe False (`Set.member` harvested) (Map.lookup c.url byUrl)) a.sources)
     ]
+  -- 没分出去的图依次补给图最少的部分（不到 3 张的），剩下的备用。
+  (final, leftover) = foldl fill (Map.unionWith (<>) direct (Map.fromList [(k, []) | k <- [1 .. n]]), []) (paper <> unused)
+  fill (assigned, rest) f =
+    case sortOn (length . snd) (Map.toList assigned) of
+      (k, fs) : _ | length fs < 3 -> (Map.insert k (fs <> [f]) assigned, rest)
+      _ -> (assigned, rest <> [f])
+  entry f = (f.key, foundLine f)
 
 --------------------------------------------------------------------------------
 -- 章节撰稿
@@ -420,8 +589,8 @@ instance FromJSON PartInput where
   parseJSON = withObject "PartInput" \o -> PartInput <$> o .: "shots"
 
 -- | 写一个部分。返回画面、存疑的句子与记录。
-runPart :: Env -> Desk -> Feature -> Outline -> Map.Map Int [(Text, Text)] -> Int -> PartPlan -> IO ([Scene], [Doubt], StepReport)
-runPart env desk feature outline images k plan = do
+runPart :: Env -> Desk -> Feature -> Outline -> Gallery -> Int -> PartPlan -> IO ([Scene], [Doubt], StepReport)
+runPart env desk feature outline gallery k plan = do
   research <- newResearch cfg.searchBudget cfg.readBudget
   imageBudget <- newIORef cfg.imageBudget
   chartBudget <- newIORef cfg.chartBudget
@@ -429,7 +598,9 @@ runPart env desk feature outline images k plan = do
   texts <- readIORef desk.studio.sources
   ms <- readIORef desk.materials
   let label = "深度·第" <> tshow k <> "部分"
-      prompt = partPrompt feature outline ms texts (Map.findWithDefault [] k images) k plan
+      mine = Map.findWithDefault [] k gallery.byPart
+      others = Set.fromList ([key | (j, xs) <- Map.toList gallery.byPart, j /= k, (key, _) <- xs] <> map fst gallery.spare <> ["img-F1" | isJust feature.image])
+      prompt = partPrompt env feature outline ms texts mine k plan
   (run, problems) <-
     agent env label (partSystem env desk.studio) prompt "你还没有调用 submit_part。请现在写好这一部分，调用 submit_part 交稿。" \slot ->
       pure
@@ -439,7 +610,7 @@ runPart env desk feature outline images k plan = do
                , makeChartTool desk.studio chartBudget
                , previewTool desk.studio previewBudget
                , checkSpeechTool desk.studio "narrator"
-               , compiled (partTool env desk k plan slot)
+               , compiled (partTool env desk (length mine) others k plan slot)
                ]
         )
   trail <- reverse <$> readIORef research.trail
@@ -459,13 +630,20 @@ partSystem env studio =
     , ""
     , "观众多是中国大陆的观众，对别国的政体、政党、选举制度与近现代史未必了解。不能假定观众已经知道：第一次提到的政党、机构、制度、人物，用一两句话交代是什么（例如这个党代表谁、什么时候成立、现在是执政还是在野）。如果这一部分是“背景”，就把历史沿革与制度背景讲透，一直讲到今天这件事为什么会发生。"
     , ""
+    , "主线：全片只回答一个问题（见下面的“全片的问题”），你写的这一部分是回答它的一步。观众反映以前的片子信息太多、没有主线、串不起来，看着累也无聊。所以："
+    , "· 只讲分给你的 2 到 3 个要点。每个要点讲清楚是什么、为什么、意味着什么，配一个具体的例子、场景或人物；材料里与主线无关的内容，再有新闻价值也不写。宁可少讲，讲透。"
+    , "· 时间花在解释与例子上，不要用更多的事实去填满时长。"
+    , "· 数字要节制：一句话最多一个数字，配音里的数字（日期、年份也算）每分钟不超过 " <> number numbersPerMinute <> " 个（“背景”部分 " <> number backgroundNumbersPerMinute <> " 个），程序会数；关键数字交给数字卡、图表，大事记的年份交给画面。人名、机构名只留必需的，第一次出现时交代是谁。"
+    , "· 这一部分的最后一两句收束这一部分的结论，并自然地引出下一部分要回答的问题（见“结尾抛出的问题”）；在关键处回扣全片的线索，但不要每段都重复。章节开头的承上启下由统稿写，你从第一个要点直接讲起。"
+    , ""
     , "写法："
     , "1. 按后面附的播音稿规范写给耳朵听：短句，一句一个意思，先说结论再说细节。篇幅按分配的秒数写，大约每秒 4 个字，误差不超过 12%。"
     , "2. 事实只能来自材料：数字、日期、人名、引语与原文一致，不编造，拿不准的不写。材料不够时可以检索、细读，读到的网页会登记为新材料。"
     , "3. 每句配音的 refs 写支持这句话的材料编号；含数字、日期、人名、引语的句子必须写。程序会逐句核对句中的数字，核对不上的交给核查，核查不通过的句子会被删掉。"
-    , "4. 镜头：有图片时用 story（title 不超过 14 字，image 写图片编号；分 2 到 3 步时第 2、3 步的图写进 images）；关键数字用 figures 数字卡或 chart 图表（make_chart 当场核对出处，通过的才有编号）；时间线用 timeline 大事记；有分量的原话用 quote 引语卡；各方说法对照用 voices；没有合适的图时用 anchor 文字卡（section 写本部分标题，text 写要点）。数字卡、引语卡、大事记与各方说法的 evidence 从材料里逐字摘出含这个事实的一段，对不上原文的会被退回；外语原话译成中文时写 translated: true。"
-    , "5. 画面节奏：每个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (floor (cfg.maxSceneSeconds * 3.6) :: Int) <> " 字，超过就分步（timeline、figures、chart 可以逐项出现）或拆成几个镜头。同一张图全片最多用两次。画面要有变化，不要连续用同一个模板超过三次。"
-    , "6. 字幕与画面上不写链接；称谓与措辞按写作规范。只写这一部分，不写开场白与结束语，不重复其他部分的内容（统稿会加衔接）。"
+    , "4. 镜头：电视靠画面说话，这一部分至少要有两个照片或图表画面（三分钟以上的部分三个），图库里的图尽量都用上。照片用 story：title 是屏幕标题（不超过 14 字，写这个画面的要点，不要写部分标题），image 写图片编号，分 2 到 3 步时每步换一张不同的图（第 2、3 步的图写进 images）。只用分给这一部分的图（见下面的图库），或用 find_images 从材料网页另找的图；标着“小图”的尽量不用。照片、图表要穿插开：连续的文字画面（数字卡、主持卡、引语、各方说法、大事记都算）不超过 70 秒，开头 30 秒内、结尾最后 40 秒内要有照片或图表（前后都接着章节卡）。"
+    , "   关键数字用 figures 数字卡或 chart 图表（make_chart 当场核对出处，通过的才有编号）：figures 的 value 只写数量（金额、比例、电量、人数等，连同单位），不写日期、年份，也不写不含数字的文字。时间线用 timeline 大事记，至少 3 条；“背景”部分一定要有一张大事记。有分量的原话用 quote 引语卡；各方说法对照用 voices（至少两方）；文字要点用 anchor 文字卡（section 写本部分标题，text 写要点）。数字卡、引语卡、大事记与各方说法的 evidence 从材料里逐字摘出含这个事实的一段，对不上原文的会被退回；外语原话译成中文时写 translated: true。"
+    , "5. 画面节奏：每个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字，超过就分步（story 换图，timeline、figures、chart、voices 逐项出现）或拆成几个镜头。文字卡的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次，60 秒内不能重复。画面要有变化，不要连续用同一个模板超过三次。"
+    , "6. 字幕与画面上不写链接；称谓与措辞按写作规范。只写这一部分，不写全片的开场白与结束语，不重复其他部分的内容。"
     , "7. 拿不准的句子先用 check_speech 查；版式拿不准时用 preview_scene 看文字是否放得下。最后调用一次 submit_part 交稿；没有通过检查时按问题清单逐条改正后重交。"
     , ""
     , "画面模板目录（data 的字段以它为准）："
@@ -476,21 +654,32 @@ partSystem env studio =
  where
   cfg = env.config.video.deep
 
-partPrompt :: Feature -> Outline -> [Material] -> Map.Map Text Text -> [(Text, Text)] -> Int -> PartPlan -> Text
-partPrompt feature outline ms texts images k plan =
+partPrompt :: Env -> Feature -> Outline -> [Material] -> Map.Map Text Text -> [(Text, Text)] -> Int -> PartPlan -> Text
+partPrompt env feature outline ms texts images k plan =
   T.unlines $
-    [ "片名：《" <> outline.filmTitle <> "》。全片各部分："
+    [ "片名：《" <> outline.filmTitle <> "》。"
+    , "全片的问题：" <> outline.spine.question
+    , "全片的结论（看完要让观众记住）：" <> outline.spine.answer
+    , "贯穿全片的线索：" <> outline.spine.thread
+    , ""
+    , "全片各部分（每部分是回答全片问题的一步）："
     ]
-      <> [ (if j == k then "▶ " else "  ") <> tshow j <> ". " <> p.title <> "（" <> p.kind <> "，约 " <> tshow (round p.seconds :: Int) <> " 秒）：" <> p.question <> " —— " <> p.brief
+      <> [ (if j == k then "▶ " else "  ") <> tshow j <> ". " <> p.title <> "（" <> p.kind <> "，约 " <> tshow (round p.seconds :: Int) <> " 秒）：" <> p.question <> " —— 推进：" <> p.advances
          | (j, p) <- zip [1 :: Int ..] outline.parts
          ]
       <> [ ""
          , "你写第 " <> tshow k <> " 部分“" <> plan.title <> "”（" <> plan.kind <> "），约 " <> tshow (round plan.seconds :: Int) <> " 秒、" <> tshow (round (plan.seconds * 4) :: Int) <> " 字。要回答的问题：" <> plan.question
-         , "要点：" <> plan.brief
+         , "上一部分结尾抛出的问题（章节导语会接住它）：" <> (if k == 1 then "（第一部分，接冷开场：" <> outline.coldOpen <> "）" else maybe "" (.handOff) (lookup (k - 1) (zip [1 ..] outline.parts)))
+         , "这一部分在主线上推进的一步：" <> plan.advances
+         , "只讲这几个要点：" <> T.intercalate "；" plan.points
+         , "结尾抛出的问题（最后一两句引出它）：" <> plan.handOff
+         , "怎么讲：" <> plan.brief
          , "打算用的画面：" <> (if null plan.visuals then "自定" else T.intercalate "、" plan.visuals)
          , ""
-         , "可用的图片：" <> (if null images then "没有现成的图；需要时用 find_images 从材料的原文网页里找。" else T.intercalate "；" [key <> "（" <> clip 30 caption <> "）" | (key, caption) <- images])
-         , ""
+         , "图库里分给这一部分的图（大图在前；别的部分的图不要用）：" <> (if null images then "没有。用 find_images 从材料的原文网页里找" <> (if env.config.video.deep.imageBudget > 0 then "" else "（这次不能找图，用图表、数字卡、大事记）") <> "。" else "")
+         ]
+      <> ["- " <> line | (_, line) <- images]
+      <> [ ""
          , "材料表（refs 写编号；全文用 view_material 看）："
          ]
       <> ["[" <> m.materialId <> "] " <> m.media <> "｜" <> clip 50 m.title <> maybe "" ("｜" <>) m.url | m <- ms]
@@ -502,8 +691,14 @@ partPrompt feature outline ms texts images k plan =
         ]
       <> concat [["", "本期深度报道的配图（img-F1）留给开场，这一部分不用。"] | isJust feature.image]
 
-partTool :: Env -> Desk -> Int -> PartPlan -> IORef (Maybe ([Scene], [Doubt])) -> LT.AgentTool PartInput
-partTool env desk k plan slot =
+{- | 交稿的检查：播音稿、出处、画面与质量提示（见 'checkScenes'），时长，以及画面的配比（E1）：
+至少两个照片或图表画面（三分钟以上的部分三个；图库里分给这一部分的图不够时按张数算），
+“背景”部分要有大事记，
+不用分给别的部分的图；有图可用时，连续的文字画面中间不超过 70 秒，开头不超过 30 秒、结尾不超过 40 秒
+（前后接着章节卡，也是文字画面；全片的目标是 90 秒）。
+-}
+partTool :: Env -> Desk -> Int -> Set.Set Text -> Int -> PartPlan -> IORef (Maybe ([Scene], [Doubt])) -> LT.AgentTool PartInput
+partTool env desk available others k plan slot =
   L.agentTool
     "submit_part"
     "提交这一部分的镜头。没有通过检查时会返回问题清单，改正后重新提交。"
@@ -513,12 +708,28 @@ partTool env desk k plan slot =
           unsourced = ["“" <> clip 24 l.text <> "”含数字，要在 refs 里写出处" | s <- scenes, l <- s.sentences, T.any isDigit l.text, null l.refs]
       checked <- checkScenes desk.studio (pacingLimit cfg.maxSceneSeconds) False scenes
       let got = sceneSeconds checked scenes
+          visuals = length (filter visualScene scenes)
+          -- 三分钟以上的部分要三个，短的两个；图库里的图不够时按张数（加上做了的图表）算。
+          wanted = min (if plan.seconds >= 180 then 3 else 2) (available + length (filter ((== "chart") . (.template)) scenes))
+          borrowed = nub [t | sc <- scenes, t <- payloadStrings sc.payload, Set.member t others]
+          -- 配音里的数字（引语不算）：每分钟不超过几个。
+          spokenNumbers = sum [length (digitRuns l.text) | s <- scenes, l <- s.sentences, l.voice /= "quote"]
+          numberLimit = (if plan.kind == "背景" then backgroundNumbersPerMinute else numbersPerMinute) * got / 60
           problems =
             unsourced
               <> checked.problems
               <> [ "这一部分约 " <> tshow (round got :: Int) <> " 秒，分配的是 " <> tshow (round plan.seconds :: Int) <> " 秒，" <> (if got > plan.seconds then "请删减" else "请补充")
                  | abs (got - plan.seconds) > 0.12 * plan.seconds
                  ]
+              <> [ "这一部分只有 " <> tshow visuals <> " 个照片或图表画面（story、chart），至少要 " <> tshow wanted <> " 个：用图库里分给这一部分的图（每步换一张），或做一张图表"
+                 | visuals < wanted
+                 ]
+              <> [ "“背景”部分要有一张大事记（timeline，至少 3 条），交代来龙去脉" | plan.kind == "背景", not (any ((== "timeline") . (.template)) scenes) ]
+              <> [ "图 " <> T.intercalate "、" borrowed <> " 分给了别的部分或留给开场，换用分给这一部分的图" | not (null borrowed) ]
+              <> [ "配音里有 " <> tshow spokenNumbers <> " 个数字（日期、年份也算），这一部分约 " <> tshow (round got :: Int) <> " 秒，不超过 " <> tshow (floor numberLimit :: Int) <> " 个：只留观众要记住的，其余删掉或改成“近一半”“几十年来”这样的说法，日期能省就省；时长用解释与例子补"
+                 | fromIntegral spokenNumbers > numberLimit
+                 ]
+              <> (if available > 0 then textRunProblems 70 checked.seconds scenes <> edgeProblems checked.seconds scenes else [])
       case problems of
         [] -> do
           writeIORef slot (Just (scenes, checked.doubts))
@@ -526,12 +737,31 @@ partTool env desk k plan slot =
         _ -> pure (problemsResult problems)
  where
   cfg = env.config.video.deep
+  -- 开头、结尾的文字画面：前后是章节卡，连起来就长了。
+  edgeProblems seconds scenes =
+    let runs = textRuns seconds scenes
+        startsText = case scenes of
+          first : _ -> not (visualScene first)
+          [] -> False
+        endsText = case reverse scenes of
+          final : _ -> not (visualScene final)
+          [] -> False
+     in [ "这一部分开头连续约 " <> tshow (round x :: Int) <> " 秒都是文字画面（前面是章节卡，不超过 30 秒）：开头尽快上照片或图表"
+        | startsText
+        , (x, _, _) : _ <- [runs]
+        , x > 30
+        ]
+          <> [ "这一部分结尾连续约 " <> tshow (round x :: Int) <> " 秒都是文字画面（后面是下一部分的章节卡，不超过 40 秒）：结尾放一个照片或图表画面"
+             | endsText
+             , (x, _, _) : _ <- [reverse runs]
+             , x > 40
+             ]
 
--- | 一部分没能交稿时：朗读深度报道里相应的一节，按秒数截取，每张文字卡约 70 字。
+-- | 一部分没能交稿时：朗读深度报道里相应的一节，按秒数截取，每张文字卡约 44 字（一步不超过 12 秒）。
 fallbackPart :: Feature -> Int -> PartPlan -> [Scene]
 fallbackPart feature k plan =
-  [ scene ("p" <> tshow k <> "-" <> tshow j) "anchor" (object ["section" .= clip 10 plan.title, "text" .= clip 60 (headOr plan.question group)]) [Line{voice = "narrator", text = t, step = 1, refs = ["F1"], pause = Nothing} | t <- group]
-  | (j, group) <- zip [1 :: Int ..] (groupBy 70 picked)
+  [ scene ("p" <> tshow k <> "-" <> tshow j) "anchor" (object ["section" .= fitText 10 plan.title, "text" .= fitText 60 (headOr plan.question group)]) [Line{voice = "narrator", text = t, step = 1, refs = ["F1"], pause = Nothing} | t <- group]
+  | (j, group) <- zip [1 :: Int ..] (groupBy 44 picked)
   ]
  where
   chapter = case drop (k - 1) feature.chapters of
@@ -550,9 +780,13 @@ fallbackPart feature k plan =
 
 data Edit = Edit
   { coldOpen :: [LineInput]
-  , coldImage :: Maybe Text
+  , hook :: Maybe Text
+  -- ^ 冷开场字幕条上的钩子句。
+  , coldImages :: [Text]
   , chapterLines :: [(Int, [Text])]
   , endingLines :: [LineInput]
+  , endingImages :: [Text]
+  -- ^ 结尾开头几句配的图（回到片中的画面）。
   , deletes :: [Text]
   , rewrites :: [(Text, Int, Text)]
   }
@@ -561,11 +795,15 @@ instance FromJSON Edit where
   parseJSON = withObject "Edit" \o -> do
     chapters <- o .:? "chapters" .!= []
     rewrites <- o .:? "rewrites" .!= []
+    single <- o .:? "cold_open_image"
+    several <- o .:? "cold_open_images" .!= []
     Edit
       <$> o .: "cold_open"
-      <*> o .:? "cold_open_image"
+      <*> o .:? "hook"
+      <*> pure (nub (maybe [] pure single <> several))
       <*> mapM (withObject "chapter" \c -> (,) <$> c .: "part" <*> c .: "lines") chapters
       <*> o .: "ending"
+      <*> o .:? "ending_images" .!= []
       <*> o .:? "delete" .!= []
       <*> mapM (withObject "rewrite" \r -> (,,) <$> r .: "scene" <*> r .: "line" <*> r .: "text") rewrites
 
@@ -578,11 +816,19 @@ data Edited = Edited
   , closing :: [Scene]
   }
 
-runEdit :: Env -> Desk -> Feature -> Outline -> [(Int, PartPlan, [Scene])] -> IO (Edit, StepReport)
-runEdit env desk feature outline written = do
+runEdit :: Env -> Desk -> Feature -> Outline -> Gallery -> [(Int, PartPlan, [Scene])] -> IO (Edit, StepReport)
+runEdit env desk feature outline gallery written = do
+  barred <- readIORef desk.studio.banned
   let fallback = fallbackEdit feature outline
+      -- 冷开场与结尾可用的图：没用过的，加上各部分只用过一次的（同一张图全片最多用两次）。
+      uses = Map.fromListWith (+) [(t, 1 :: Int) | (_, _, scenes) <- written, sc <- scenes, t <- payloadStrings sc.payload, "img-" `T.isPrefixOf` t || "web-" `T.isPrefixOf` t]
+      described = Map.fromList (concat (Map.elems gallery.byPart) <> gallery.spare)
+      openers =
+        ["img-F1：本期深度报道的配图" | isJust feature.image, Map.notMember "img-F1" uses, Set.notMember "img-F1" barred]
+          <> [d | (k, d) <- gallery.spare, Map.notMember k uses]
+          <> [Map.findWithDefault k k described <> "（片中用过一次，冷开场与结尾合起来只能再用一次）" | (k, 1) <- Map.toList uses]
   (run, problems) <-
-    agent env "深度·统稿" (editSystem env desk.studio) (editPrompt outline written) "你还没有调用 submit_edit。请现在调用 submit_edit 交稿。" \slot ->
+    agent env "深度·统稿" (editSystem env desk.studio) (editPrompt outline openers written) "你还没有调用 submit_edit。请现在调用 submit_edit 交稿。" \slot ->
       pure [viewMaterialTool desk, checkSpeechTool desk.studio "narrator", compiled (editTool env desk outline written slot)]
   let summary = case run.value of
         Just e -> "深度报告统稿：删去 " <> tshow (length e.deletes) <> " 个画面，改写 " <> tshow (length e.rewrites) <> " 句，" <> run.modelName <> "。"
@@ -594,12 +840,14 @@ editSystem env studio =
   T.unlines $
     [ "你是幻想乡新闻社《東亞視界》视频部的统稿编辑。专题片《" <> cfg.program <> "》的各部分已经由几位撰稿分头写好，你把它们统成一部片子。解说的角色是 narrator。"
     , ""
+    , "这部片子只回答一个问题，有一条贯穿全片的线索（见下面的“全片的问题”“线索”）。观众反映以前的片子信息太多、没有主线、各部分串不起来。你的任务是把各部分串成一条主线：观众任何时候都知道片子在回答什么、现在走到了哪一步。"
+    , ""
     , "要做的："
-    , "1. cold_open：冷开场，2 到 5 句、约 25 秒，用片中最抓人的一个事实或场景开场，引出全片的问题。cold_open_image 可以写一张片中用到的图片编号（或 img-F1）。"
-    , "2. chapters：每个部分开头的章节导语，1 到 2 句，承上启下，引出这一部分的问题（章节卡上已经写了标题与问题，不要照读）。"
-    , "3. ending：结尾，3 到 5 句、约 30 秒，归纳全片，落在议题的前景或观众需要关注的地方；不加新的事实与数字。"
-    , "4. delete：各部分之间重复的画面（写画面编号），删掉后面的那个；背景交代重复的保留第一次。"
-    , "5. rewrites：改顺衔接、改掉前后矛盾的说法、补上第一次出现时缺的交代（例如政党、机构是什么）。写画面编号、第几句（从 1 数）与改后的整句；改写不能加入原句没有的数字。"
+    , "1. cold_open：冷开场，2 到 5 句、约 25 秒，用片中最抓人的一个事实或场景把线索摆出来，最后一句抛出全片的问题。hook 是冷开场字幕条上的一句钩子（不超过 14 字，例如“电表一过三千瓦就断电”），不要写“开篇”。cold_open_images 写 1 到 3 张图（只从下面列出的可用的图里选），冷开场按句分步，每步换一张。"
+    , "2. chapters：每个部分开头的章节导语，1 到 2 句、合计不超过 " <> tshow (stepChars cfg) <> " 字：先用半句接住上一部分的结论或它抛出的问题，再说这一部分要解决主线上的哪一步（章节卡上已经写了标题与问题，不要照读）。"
+    , "3. ending：结尾，3 到 5 句、约 30 秒：回答全片的问题（结论见下面），落回冷开场的线索，最后落在观众需要关注的地方；不加新的事实与数字，不把各部分逐一复述一遍。每句另写 point：这句的要点（不超过 20 字），结尾的画面上逐张显示，每张不同。ending_images 写 1 到 2 张图，结尾开头的几句配这几张照片（例如回到冷开场的画面），免得片尾全是文字卡；要选与上次出现相隔一分钟以上的图。"
+    , "4. delete：各部分之间重复的画面，以及离主线太远、删了不影响回答全片问题的枝节画面（写画面编号）；重复的删掉后面的那个，背景交代重复的保留第一次。"
+    , "5. rewrites：改顺衔接（尤其是各部分最后一两句与下一部分的接口）、改掉前后矛盾的说法、补上第一次出现时缺的交代（例如政党、机构是什么）、把堆砌的数字改成观众听得懂的说法。写画面编号、第几句（从 1 数）与改后的整句；改写不能加入原句没有的数字。"
     , "冷开场与结尾的句子同样写 refs（材料编号）。全片时长目标 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，误差不超过 7%：太长就多删重复，太短就少删。"
     , "按播音稿规范写给耳朵听。最后调用一次 submit_edit 交稿；没有通过检查时改正后重交。"
     ]
@@ -608,12 +856,20 @@ editSystem env studio =
  where
   cfg = env.config.video.deep
 
-editPrompt :: Outline -> [(Int, PartPlan, [Scene])] -> Text
-editPrompt outline written =
+editPrompt :: Outline -> [Text] -> [(Int, PartPlan, [Scene])] -> Text
+editPrompt outline openers written =
   T.unlines $
-    ["片名：《" <> outline.filmTitle <> "》", "冷开场的设想：" <> outline.coldOpen, "结尾的设想：" <> outline.ending, ""]
+    [ "片名：《" <> outline.filmTitle <> "》"
+    , "全片的问题：" <> outline.spine.question
+    , "全片的结论：" <> outline.spine.answer
+    , "线索：" <> outline.spine.thread
+    , "冷开场的设想：" <> outline.coldOpen
+    , "结尾的设想：" <> outline.ending
+    , ""
+    ]
+      <> (if null openers then [] else "冷开场与结尾可用的图（同一张图全片最多用两次，片中已用两次的不能再用）：" : map ("- " <>) openers <> [""])
       <> concat
-        [ ("## 第 " <> tshow k <> " 部分：" <> plan.title <> "（" <> plan.kind <> "）——" <> plan.question) : concatMap sceneLines scenes <> [""]
+        [ ["## 第 " <> tshow k <> " 部分：" <> plan.title <> "（" <> plan.kind <> "）——" <> plan.question, "推进：" <> plan.advances <> "；结尾抛出：" <> plan.handOff] <> concatMap sceneLines scenes <> [""]
         | (k, plan, scenes) <- written
         ]
  where
@@ -632,54 +888,88 @@ editTool env desk outline written slot =
     "提交统稿：冷开场、章节导语、结尾、删去与改写。没有通过检查时会返回问题清单，改正后重新提交。"
     (L.jsonParams schema)
     \_ edit _ _ -> do
-      known <- readIORef desk.studio.assets
-      let edited = applyEdit outline.filmTitle edit written
-          newScenes = edited.opening <> edited.chapterCards <> edited.closing <> [s | (_, _, scenes) <- edited.bodies, s <- scenes, s.sceneId `elem` [sid | (sid, _, _) <- edit.rewrites]]
-          sceneIds = [s.sceneId | (_, _, scenes) <- written, s <- scenes]
-          originalLine sid j = listToMaybe [l | (_, _, scenes) <- written, s <- scenes, s.sceneId == sid, (i, l) <- zip [1 ..] s.sentences, i == j]
-          structural =
-            [ "没有这个画面编号：" <> sid | sid <- edit.deletes <> [sid | (sid, _, _) <- edit.rewrites], sid `notElem` sceneIds ]
-              <> [ "画面 " <> sid <> " 没有第 " <> tshow j <> " 句" | (sid, j, _) <- edit.rewrites, sid `elem` sceneIds, null (originalLine sid j) ]
-              <> [ "改写的“" <> clip 24 t <> "”加入了原句没有的数字：" <> T.intercalate "、" extra
-                 | (sid, j, t) <- edit.rewrites
-                 , Just l <- [originalLine sid j]
-                 , let extra = [d | d <- numbersIn t, d `notElem` numbersIn l.text]
-                 , not (null extra)
-                 ]
-              <> [ "冷开场要 2 到 5 句" | length edit.coldOpen < 2 || length edit.coldOpen > 5 ]
-              <> [ "结尾要 3 到 5 句" | length edit.endingLines < 3 || length edit.endingLines > 5 ]
-              <> [ "结尾不加新数字：“" <> clip 24 l.lineText <> "”" | l <- edit.endingLines, T.any isDigit l.lineText, null l.lineRefs ]
-              <> [ "cold_open_image 不是已知的图片编号：" <> i | Just i <- [edit.coldImage], not (Map.member i known) ]
-              <> [ "第 " <> tshow k <> " 部分不存在" | (k, _) <- edit.chapterLines, k < 1 || k > length outline.parts ]
-              <> [ "第 " <> tshow k <> " 部分的章节导语有 " <> tshow n <> " 字，不超过 70 字（章节卡只有一步，约 18 秒）" | (k, ls) <- edit.chapterLines, let n = sum (map T.length ls), n > 70 ]
-      if not (null structural)
-        then pure (problemsResult structural)
-        else do
-          checked <- checkScenes desk.studio (pacingLimit env.config.video.deep.maxSceneSeconds) False newScenes
-          -- 全片时长取 zz 对整部分镜的估计（含停顿与最短时长）；估计不了时按字数粗算。
-          ms <- readIORef desk.materials
-          (estimated, _, _) <- validateBoard desk.studio (withAssets known (assemble env (T.pack (show desk.studio.day)) outline edited ms))
-          let partSeconds = sum [estimate l.text | (_, _, scenes) <- edited.bodies, s <- scenes, s.sceneId `notElem` map (.sceneId) newScenes, l <- s.sentences]
-              total = fromMaybe (partSeconds + sceneSeconds checked newScenes + 16) estimated
-              target = env.config.video.deep.targetMinutes * 60
-              problems =
-                checked.problems
-                  <> [ "全片约 " <> tshow (round total :: Int) <> " 秒，目标 " <> tshow (round target :: Int) <> " 秒，误差超过 7%：" <> (if total > target then "多删重复的画面" else "少删一些")
-                     | abs (total - target) > 0.07 * target
-                     ]
-          case problems of
-            [] -> do
-              writeIORef slot (Just edit)
-              pure (stopResult ("已收到统稿，全片约 " <> tshow (round total :: Int) <> " 秒。"))
-            _ -> pure (problemsResult problems)
+      verdict <- judge edit
+      case verdict of
+        Right total -> accept edit total ""
+        Left problems -> do
+          -- 只是改写过的画面通不过（改长了一步、改丢了句子）时，这几个画面保留原句再查一次，免得在一两句上反复退回。
+          let culprits = nub [sid | (sid, _, _) <- edit.rewrites, any (mentions sid) problems]
+              kept = Edit{coldOpen = edit.coldOpen, hook = edit.hook, coldImages = edit.coldImages, chapterLines = edit.chapterLines, endingLines = edit.endingLines, endingImages = edit.endingImages, deletes = edit.deletes, rewrites = [r | r@(sid, _, _) <- edit.rewrites, sid `notElem` culprits]}
+          if not (null culprits) && all (\p -> any (`mentions` p) culprits) problems
+            then
+              judge kept >>= \case
+                Right total -> accept kept total ("改写 " <> T.intercalate "、" culprits <> " 后没有通过检查，这几个画面保留原句。")
+                Left _ -> pure (problemsResult problems)
+            else pure (problemsResult problems)
  where
+  mentions sid p = any (`T.isInfixOf` p) ["“" <> sid <> "”", "画面 " <> sid <> " "]
+  accept edit total note = do
+    writeIORef slot (Just edit)
+    pure (stopResult ("已收到统稿，全片约 " <> tshow (round total :: Int) <> " 秒。" <> note))
+  judge edit = do
+        known <- readIORef desk.studio.assets
+        let edited = applyEdit (stepChars cfg) outline.filmTitle edit written
+            newScenes = edited.opening <> edited.chapterCards <> edited.closing <> [s | (_, _, scenes) <- edited.bodies, s <- scenes, s.sceneId `elem` [sid | (sid, _, _) <- edit.rewrites]]
+            sceneIds = [s.sceneId | (_, _, scenes) <- written, s <- scenes]
+            originalLine sid j = listToMaybe [l | (_, _, scenes) <- written, s <- scenes, s.sceneId == sid, (i, l) <- zip [1 ..] s.sentences, i == j]
+            structural =
+              [ "没有这个画面编号：" <> sid | sid <- edit.deletes <> [sid | (sid, _, _) <- edit.rewrites], sid `notElem` sceneIds ]
+                <> [ "画面 " <> sid <> " 没有第 " <> tshow j <> " 句" | (sid, j, _) <- edit.rewrites, sid `elem` sceneIds, null (originalLine sid j) ]
+                <> [ "画面 " <> sid <> " 改写的“" <> clip 24 t <> "”加入了原句没有的数字：" <> T.intercalate "、" extra
+                   | (sid, j, t) <- edit.rewrites
+                   , Just l <- [originalLine sid j]
+                   , let extra = [d | d <- numbersIn t, d `notElem` numbersIn l.text]
+                   , not (null extra)
+                   ]
+                <> [ "冷开场要 2 到 5 句" | length edit.coldOpen < 2 || length edit.coldOpen > 5 ]
+                <> [ "结尾要 3 到 5 句" | length edit.endingLines < 3 || length edit.endingLines > 5 ]
+                <> [ "结尾不加新数字：“" <> clip 24 l.lineText <> "”" | l <- edit.endingLines, T.any isDigit l.lineText, null l.lineRefs ]
+                <> [ "cold_open_images 里的 " <> i <> " 不是已知的图片编号" | i <- edit.coldImages, not (Map.member i known) ]
+                <> [ "cold_open_images 最多 3 张" | length edit.coldImages > 3 ]
+                <> [ "ending_images 里的 " <> i <> " 不是已知的图片编号" | i <- edit.endingImages, not (Map.member i known) ]
+                <> [ "ending_images 最多 2 张" | length edit.endingImages > 2 ]
+                <> [ "hook 有 " <> tshow (T.length h) <> " 字，不超过 14 字" | Just h <- [T.strip <$> edit.hook], T.length h > 14 ]
+                <> [ "hook 不要写“开篇”，写一句抓人的钩子" | Just h <- [T.strip <$> edit.hook], h `elem` ["开篇", "冷开场", "开场"] ]
+                <> [ "结尾第 " <> tshow j <> " 句的 point 有 " <> tshow (T.length pt) <> " 字，不超过 20 字" | (j, l) <- zip [1 :: Int ..] edit.endingLines, Just pt <- [l.linePoint], T.length pt > 20 ]
+                <> [ "第 " <> tshow k <> " 部分不存在" | (k, _) <- edit.chapterLines, k < 1 || k > length outline.parts ]
+                <> [ "第 " <> tshow k <> " 部分的章节导语有 " <> tshow n <> " 字，不超过 " <> tshow (stepChars cfg) <> " 字（章节卡只有一步，长了画面就不动）" | (k, ls) <- edit.chapterLines, let n = sum (map T.length ls), n > stepChars cfg ]
+        if not (null structural)
+          then pure (Left structural)
+          else do
+            checked <- checkScenes desk.studio (pacingLimit cfg.maxSceneSeconds) False newScenes
+            -- 全片时长取 zz 对整部分镜的估计（含停顿与最短时长）；估计不了时按字数粗算。
+            ms <- readIORef desk.materials
+            let board = withAssets known (assemble env (T.pack (show desk.studio.day)) outline edited ms)
+            whole <- validateBoard desk.studio board
+            let partSeconds = sum [estimate l.text | (_, _, scenes) <- edited.bodies, s <- scenes, s.sceneId `notElem` map (.sceneId) newScenes, l <- s.sentences]
+                total = fromMaybe (partSeconds + sceneSeconds checked newScenes + 16) whole.estimated
+                target = cfg.targetMinutes * 60
+                -- 与先后有关的质量提示（重复用图、同一模板连用）：只交了新画面时前后不是成片里的样子（几张章节卡
+                -- 连在一起，冷开场与结尾隔着整部片子），按整部分镜的提示算。
+                partial = [hintLine h | h <- checked.returnedLint, h.code `elem` positionalHints]
+                templates = Map.fromList [(s.sceneId, s.template) | s <- board.scenes]
+                positional = nub [hintLine h | h <- whole.hints, h.code `elem` positionalHints, h.sceneId `elem` map (.sceneId) newScenes, returnedHint templates h]
+                -- 同一张图全片最多用两次：冷开场与结尾选了片中已经用过的图时，只有整部分镜看得出来。
+                overused = [p <> "：冷开场与结尾换一张，只从列出的可用的图里选" | p <- whole.problems, "最多用两次" `T.isInfixOf` p]
+                problems =
+                  filter (`notElem` partial) checked.problems
+                    <> overused
+                    <> positional
+                    <> [ "全片约 " <> tshow (round total :: Int) <> " 秒，目标 " <> tshow (round target :: Int) <> " 秒，误差超过 7%：" <> (if total > target then "多删重复的画面" else "少删一些")
+                       | abs (total - target) > 0.07 * target
+                       ]
+            pure (if null problems then Right total else Left problems)
+  cfg = env.config.video.deep
   line text = objectOf [("text", S.Required (stringField text)), ("refs", S.Optional (arrayOf (stringField "材料编号") 0 "出处"))]
+  endingLine = objectOf [("text", S.Required (stringField "一句")), ("point", S.Required (stringField "这句的要点，不超过 20 字，上画面")), ("refs", S.Optional (arrayOf (stringField "材料编号") 0 "出处"))]
   schema =
     objectOf
       [ ("cold_open", S.Required (arrayOf (line "一句") 2 "冷开场，2 到 5 句"))
-      , ("cold_open_image", S.Optional (stringField "冷开场的图片编号"))
-      , ("chapters", S.Required (arrayOf (objectOf [("part", S.Required (intField "第几部分" 1 6)), ("lines", S.Required (arrayOf (stringField "一句") 1 "章节导语，1 到 2 句，合计不超过 70 字"))]) 1 "各部分的章节导语"))
-      , ("ending", S.Required (arrayOf (line "一句") 3 "结尾，3 到 5 句"))
+      , ("hook", S.Required (stringField "冷开场字幕条上的钩子句，不超过 14 字"))
+      , ("cold_open_images", S.Optional (arrayOf (stringField "图片编号") 0 "冷开场的图，1 到 3 张，按句分步换图"))
+      , ("chapters", S.Required (arrayOf (objectOf [("part", S.Required (intField "第几部分" 1 6)), ("lines", S.Required (arrayOf (stringField "一句") 1 ("章节导语，1 到 2 句，合计不超过 " <> tshow (stepChars cfg) <> " 字")))]) 1 "各部分的章节导语"))
+      , ("ending", S.Required (arrayOf endingLine 3 "结尾，3 到 5 句，每句带要点"))
+      , ("ending_images", S.Optional (arrayOf (stringField "图片编号") 0 "结尾开头几句配的图，1 到 2 张"))
       , ("delete", S.Optional (arrayOf (stringField "画面编号") 0 "删去的画面"))
       , ("rewrites", S.Optional (arrayOf (objectOf [("scene", S.Required (stringField "画面编号")), ("line", S.Required (intField "第几句" 1 20)), ("text", S.Required (stringField "改后的整句"))]) 0 "改写"))
       ]
@@ -689,10 +979,12 @@ editTool env desk outline written slot =
 fallbackEdit :: Feature -> Outline -> Edit
 fallbackEdit feature outline =
   Edit
-    { coldOpen = [LineInput{lineText = s, lineVoice = Nothing, lineStep = Nothing, lineRefs = ["F1"]} | s <- take 2 summary]
-    , coldImage = if isJust feature.image then Just "img-F1" else Nothing
+    { coldOpen = [LineInput{lineText = s, lineVoice = Nothing, lineStep = Nothing, lineRefs = ["F1"], linePoint = Nothing} | s <- take 2 summary]
+    , hook = Nothing
+    , coldImages = ["img-F1" | isJust feature.image]
     , chapterLines = [(k, [p.question]) | (k, p) <- zip [1 ..] outline.parts]
-    , endingLines = [LineInput{lineText = s, lineVoice = Nothing, lineStep = Nothing, lineRefs = ["F1"]} | s <- lastN 2 summary]
+    , endingLines = [LineInput{lineText = s, lineVoice = Nothing, lineStep = Nothing, lineRefs = ["F1"], linePoint = Nothing} | s <- lastN 2 summary]
+    , endingImages = []
     , deletes = []
     , rewrites = []
     }
@@ -700,14 +992,20 @@ fallbackEdit feature outline =
   summary = sentencesOf feature.summary
   lastN n xs = drop (length xs - n) xs
 
--- | 统稿用到成片上：冷开场、章节卡（带导语）、删去与改写、结尾。
-applyEdit :: Text -> Edit -> [(Int, PartPlan, [Scene])] -> Edited
-applyEdit filmTitle edit written =
+{- | 统稿用到成片上：冷开场、章节卡（带导语）、删去与改写、结尾。@chars@ 是一步的字数上限。
+
+冷开场与结尾都按字数分组。有图时前几组是一个照片画面，每组一步、每步一张图（有几张图就配几组，
+最多 3 组；图不轮回，免得一分钟内重复），冷开场的字幕条写钩子句，结尾的写第一句的要点；
+其余每组一张文字卡，画面上是这几句的要点，各张不同。冷开场没有图时第一张文字卡写钩子句。
+-}
+applyEdit :: Int -> Text -> Edit -> [(Int, PartPlan, [Scene])] -> Edited
+applyEdit chars filmTitle edit written =
   Edited
     { opening =
-        [ scene ("cold" <> suffix k) (if k == 1 && isJust edit.coldImage then "story" else "anchor") (if k == 1 then coldData else object ["section" .= ("开篇" :: Text), "text" .= clip 60 filmTitle]) group
-        | (k, group) <- zip [1 :: Int ..] (linesInto 70 (lineOf <$> edit.coldOpen))
-        ]
+        [scene "cold" "story" (storyData (take (length coldShown) edit.coldImages) hookText) (steppedLines coldShown) | not (null coldShown)]
+          <> [ scene ("cold" <> suffix k) "anchor" (object ["section" .= ("开篇" :: Text), "text" .= (if k == 1 then fitText 60 hookText else pointsOf group)]) (map lineOf group)
+             | (k, group) <- zip [(if null coldShown then 1 else 2) :: Int ..] coldRest
+             ]
     , chapterCards =
         [ scene ("ch" <> tshow k) "chapter" (object ["number" .= k, "total" .= length written, "title" .= plan.title, "question" .= plan.question]) [narrated t | t <- fromMaybe [plan.question] (lookup k edit.chapterLines)]
         | (k, plan, _) <- written
@@ -717,16 +1015,27 @@ applyEdit filmTitle edit written =
         | (k, plan, scenes) <- written
         ]
     , closing =
-        [ scene ("ending" <> suffix k) "anchor" (object ["section" .= ("结语" :: Text), "text" .= clip 60 filmTitle]) group
-        | (k, group) <- zip [1 :: Int ..] (linesInto 70 (lineOf <$> edit.endingLines))
+        [ scene "ending" "story" (storyData (take (length pictured) edit.endingImages) (fitText 14 (pointsOf (take 1 (concat pictured))))) (steppedLines pictured)
+        | not (null pictured)
         ]
+          <> [ scene ("ending" <> suffix k) "anchor" (object ["section" .= ("结语" :: Text), "text" .= pointsOf group]) (map lineOf group)
+             | (k, group) <- zip [(if null pictured then 1 else 2) :: Int ..] plain
+             ]
     }
  where
-  -- 冷开场与结尾按字数分成几个画面（一个画面一步），第一个画面的编号不带后缀，章节从它开始。
+  -- 冷开场与结尾按字数分成几个画面，第一个画面的编号不带后缀，章节从它开始。
   suffix k = if k == 1 then "" else "-" <> tshow k
-  coldData = case edit.coldImage of
-    Just image -> object ["title" .= ("开篇" :: Text), "image" .= image]
-    Nothing -> object ["section" .= ("开篇" :: Text), "text" .= clip 60 filmTitle]
+  hookText = maybe (fitText 14 filmTitle) (fitText 14 . T.strip) (mfilter (not . T.null . T.strip) edit.hook)
+  (coldShown, coldRest) = splitAt (min 3 (length edit.coldImages)) (inputsInto chars edit.coldOpen)
+  (pictured, plain) = splitAt (min 3 (length edit.endingImages)) (inputsInto chars edit.endingLines)
+  -- 照片画面的数据：每步一张图，步数不超过图的张数（见上面的 splitAt）。
+  storyData images title = case images of
+    first : rest -> object (["title" .= title, "image" .= first] <> ["images" .= [object ["image" .= i] | i <- rest] | not (null rest)])
+    [] -> object ["title" .= title]
+  steppedLines groups = concat (zipWith (\j g -> map (stepped j . lineOf) g) [1 ..] groups)
+  stepped j l = Line{voice = l.voice, text = l.text, step = j, refs = l.refs, pause = l.pause}
+  -- 一组句子的要点：统稿写了 point 的用 point，没写的取句子本身，截到 60 字。
+  pointsOf group = fitText 60 (T.intercalate "；" [maybe (T.dropWhileEnd (`elem` ("。！？" :: String)) (T.strip l.lineText)) T.strip l.linePoint | l <- group])
   lineOf l = Line{voice = fromMaybe "narrator" l.lineVoice, text = T.strip l.lineText, step = 1, refs = l.lineRefs, pause = Nothing}
   narrated t = Line{voice = "narrator", text = t, step = 1, refs = [], pause = Nothing}
   rewrite s = case [(j, t) | (sid, j, t) <- edit.rewrites, sid == s.sceneId] of
@@ -805,7 +1114,7 @@ checkSystem =
     [ "你是幻想乡新闻社《東亞視界》视频部的核查编辑。下面是专题片解说词里需要核对的句子，每句附有它注明的出处，以及程序从材料原文里找出的最相关的几段。"
     , "逐句判断原文是否支持这句话：数字、日期、人名、职务、引语、因果与先后是否一致；没有原文支持的推断与夸大也算不支持。"
     , "· keep：原文支持；"
-    , "· rewrite：大体有据但有出入，text 写改正后的整句（只用原文里有的事实与数字，保持口语、长度相近）；"
+    , "· rewrite：大体有据但有出入，text 写改正后的整句（只用原文里有的事实与数字，保持口语，不比原句长）；"
     , "· delete：原文不支持且无法改正。"
     , "给出的段落是程序按字面从材料里检索的，可能漏掉原文的其他部分，尤其是外文材料（日文、韩文、英文等）与中文句子字面不同，往往检索不准。段落里找不到依据时，先用 view_material 看注明的出处的全文再下结论；看过全文仍找不到依据才 delete。常识性的背景交代（例如首都、国名）可以保留。注明“存疑”的句子是程序比对数字时没有找到相符原文的，重点核对。reason 写一句理由。"
     , "最后调用一次 submit_verdicts，每句都要给结论。"
@@ -843,6 +1152,14 @@ verdictTool claims slot =
                  , let allowed = numbersIn c.sentence <> concatMap (numbersIn . snd) c.passages
                        extra = [d | d <- numbersIn t, d `notElem` allowed]
                  , not (null extra)
+                 ]
+              -- 改长了，画面的那一步就可能超过时长上限，出片前整个画面会被去掉。
+              <> [ v.key <> " 的改写有 " <> tshow (T.length t) <> " 字，原句 " <> tshow (T.length c.sentence) <> " 字：改写不能比原句长，删掉没有依据的部分即可"
+                 | v <- verdicts
+                 , v.verdict == "rewrite"
+                 , Just t <- [T.strip <$> v.text]
+                 , Just c <- [listToMaybe [c | c <- claims, c.key == v.key]]
+                 , T.length t > T.length c.sentence + 3
                  ]
       case problems of
         [] -> do
@@ -961,7 +1278,7 @@ assemble env day outline edited materials =
       , target = cfg.targetMinutes * 60
       , tolerance = cfg.tolerance
       , adjustSpeed = True
-      , maxScene = pacingLimit cfg.maxSceneSeconds
+      , maxScene = boardLimit cfg.maxSceneSeconds
       , chapters =
           [("开篇", "opening")]
             <> [(p.title, c.sceneId) | (c, (_, p, _)) <- zip edited.chapterCards edited.bodies]
@@ -987,8 +1304,9 @@ withCredits credits sb = withScenes (map add sb.scenes) sb
     | s.sceneId == "outro" = (scene s.sceneId s.template (object ["text" .= ("感谢收看" :: Text), "notes" .= (credits <> outroNotes)]) s.sentences) `like` s
     | otherwise = s
 
+-- | 配音、音乐与图片的说明由真真接在后面。
 outroNotes :: [Text]
-outroNotes = ["资料来自各方公开报道与本报深度报道", "配音由语音合成完成，画面由程序合成"]
+outroNotes = ["资料来自各方公开报道与本报深度报道"]
 
 -- | 看一份材料的全文，一次最多 6000 字。
 viewMaterialTool :: Desk -> LT.SomeTool
@@ -1073,13 +1391,13 @@ sentencesOf t = filter (not . T.null) (map T.strip (go t))
         let (before, after) = T.break (`elem` ("。！？" :: String)) s
          in (before <> T.take 1 after) : go (T.drop 1 after)
 
--- | 把配音按字数分组，每组不超过 @n@ 字（一句超过的单独成组）。
-linesInto :: Int -> [Line] -> [[Line]]
-linesInto n = foldr add []
+-- | 把统稿的句子按字数分组，每组不超过 @n@ 字（一句超过的单独成组）。
+inputsInto :: Int -> [LineInput] -> [[LineInput]]
+inputsInto n = foldr add []
  where
   add l [] = [[l]]
   add l (g : gs)
-    | sum (map (T.length . (.text)) (l : g)) <= n = (l : g) : gs
+    | sum (map (T.length . (.lineText)) (l : g)) <= n = (l : g) : gs
     | otherwise = [l] : g : gs
 
 -- | 把句子按字数分组，每组不超过 @n@ 字（一句超过的单独成组）。
@@ -1100,9 +1418,3 @@ headOr fallback = \case
   x : _ -> x
   [] -> fallback
 
-payloadStrings :: Value -> [Text]
-payloadStrings = \case
-  String t -> [t]
-  Array xs -> concatMap payloadStrings (toList xs)
-  Object o -> concatMap payloadStrings (KeyMap.elems o)
-  _ -> []

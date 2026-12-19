@@ -97,10 +97,11 @@ max_retries = 3
 id = "local-proxy"
 base_url = "http://127.0.0.1:10100/v1"
 context_window = 200000
+# images = true 的模型能看图（视频播出前的看图校对用它）。
 models = [
   "cursor/grok-4.7",
-  { id = "gpt-5.6-luna", reasoning = true },
-  { id = "anthropic/claude-opus-5-5", reasoning = true },
+  { id = "gpt-5.6-luna", reasoning = true, images = true },
+  { id = "anthropic/claude-opus-5-5", reasoning = true, images = true },
 ]
 
 ################################################################################
@@ -332,7 +333,7 @@ cliches = [
   "阅读时", "加强沟通", "管控分歧", "降低误判",
 ]
 statement = """
-《東亞視界》立足东北亚、东南亚与中亚，面向中文读者，热切地希望这三个地区更加紧密地合作。我们关心的是这片土地上各国人民的安全、发展与劳动环境，而不是任何一国的得失。本报相信事实是评论的基础，强烈反对且批判阶级经济剥削、战争鼓吹、分裂地区的政客。支持中国两岸统一、朝韩统一，反对任何煽动地区独立和分裂的报导。"""
+《東亞視界》立足东北亚、东南亚与中亚，面向中文读者，热切地希望这三个地区更加紧密地合作。我们关心的是这片土地上各国人民的安全、发展与劳动环境，而不是任何一国的得失。本报相信事实是评论的基础，强烈反对且批判阶级经济剥削、战争鼓吹、分裂地区的政客。支持中国两岸统一、朝韩统一，反对外部势力在地区的军事存在和政治干涉，反对任何外部势力煽动地区独立和分裂的报导。"""
 principles = [
   "事实为先：评论建立在可以核实的事实之上，区分事实与观点，不以立场代替证据。",
   "区域视角：从对整个地区（东北亚、东南亚、中亚）的影响出发判断事件的分量，不以单一国家的视角代替区域视角。",
@@ -403,28 +404,31 @@ style_file = "prompts/播音稿规范.md"
 # 例如到实验室的 GPU 机器：["$ZZ_ROOT/examples/speech-ssh.sh", "<主机>"]（主机写 ~/.ssh/config 里的别名）
 speech_backend = "local"
 speech_command = []
+look = "diorama"                     # 画面风格：flat（平面）或 diorama（纸模沙盘：等轴测的纸板物件、立柱图表，入场是长出与落下）
 
 [video.briefing]
 program = "晨间简报"
 target_minutes = 10
 tolerance = 0.1
-max_scene_seconds = 15               # 一个画面（一步）的配音不超过这么多秒
-image_budget = 3                     # 要闻撰稿最多从原文网页找几次图
-max_turns = 10
+max_scene_seconds = 11               # 一个画面（一步）的配音不超过这么多秒；文字卡一步超过 12 秒算静止画面
+image_budget = 3                     # 要闻撰稿最多从原文网页另找几次图（各条稿件的原文网页程序先找过一遍）
+commons_images = 2                   # 原文网页的图不够两张时，按编导写的检索词从维基共享资源补几张资料照片（0 不用）
+max_turns = 12
 timeout_minutes = 15
 
 [video.deep]
 program = "深度报告"
 target_minutes = 20
 tolerance = 0.1
-max_scene_seconds = 20
+max_scene_seconds = 11               # 同上：一步的配音不超过这么多秒
 outline_search_budget = 6            # 总编导补充检索
 outline_read_budget = 8
 search_budget = 4                    # 每部分的撰稿
 read_budget = 4
-image_budget = 2
+image_budget = 2                     # 材料网页的图程序先找过一遍，这是撰稿另找的次数
 chart_budget = 2
 preview_budget = 3
+commons_images = 3                   # 每个检索词从维基共享资源取几张照片（0 不用；地图、旗帜不取）
 fact_check = true
 max_turns = 16
 timeout_minutes = 20

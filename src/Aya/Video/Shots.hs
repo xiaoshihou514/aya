@@ -12,6 +12,7 @@ module Aya.Video.Shots (
   Scene (..),
   Storyboard (..),
   storyboardJson,
+  storyboardFromJson,
   withAssets,
   withScenes,
   sceneJson,
@@ -37,6 +38,8 @@ module Aya.Video.Shots (
   -- * 工作台
   Studio (..),
   newStudio,
+  screened,
+  commonsPhotos,
   addAsset,
   addSources,
   catalogFor,
@@ -44,10 +47,22 @@ module Aya.Video.Shots (
   -- * 检查
   Checked (..),
   Doubt (..),
+  Hint (..),
+  Validated (..),
   checkScenes,
   validateBoard,
+  hintsOf,
+  returnedHints,
+  targetLines,
   relocate,
   broadcastProblems,
+  visualTemplates,
+  visualScene,
+
+  -- * 找图
+  Found (..),
+  findImages,
+  foundLine,
 
   -- * 工具
   checkSpeechTool,
@@ -57,28 +72,44 @@ module Aya.Video.Shots (
 
   -- * 辅助
   pacingLimit,
+  boardLimit,
+  textRuns,
+  textRunProblems,
+  hintLine,
+  limitImageUses,
+  returnedHint,
+  positionalHints,
+  staticLimit,
   modelCredit,
   sceneSeconds,
   digitsIn,
   clip,
+  fitText,
+  payloadStrings,
 ) where
 
+import Aya.Http (Http)
 import Aya.Log (Log)
+import Aya.Search (CommonsFile (..), searchCommons)
 import Aya.Runtime (StepReport (..), compiled, textResult, tshow)
 import Aya.Video.Zz (Zz)
 import Aya.Video.Zz qualified as Zz
 import Data.Aeson
 import Data.Aeson.Key qualified as Key
+import Data.Aeson.Types (parseMaybe)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Char (isDigit)
 import Data.Foldable (toList)
 import Data.IORef
-import Data.List (nub)
+import Control.Monad (forM)
+import Data.List (mapAccumL, nub, partition)
+import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Read qualified as TR
 import Data.Time (Day)
 import Data.Vector qualified as V
 import Luwu qualified as L
@@ -206,8 +237,54 @@ storyboardJson sb =
     , "pacing" .= object ["max_scene_seconds" .= sb.maxScene]
     , "chapters" .= [object ["title" .= t, "start" .= s] | (t, s) <- sb.chapters, s `elem` map (.sceneId) sb.scenes]
     , "assets" .= Map.restrictKeys sb.assets (referencedAssets sb.assets sb.scenes)
-    , "scenes" .= map sceneJson sb.scenes
+    , "scenes" .= zipWith opening (Nothing : map Just sb.scenes) sb.scenes
     ]
+ where
+  -- 照片接照片默认硬切；进入新的一章时硬切太突然（真真的 hard_cuts 也算它），改成叠化。
+  starts = map snd sb.chapters
+  opening prev s = case (prev, sceneJson s) of
+    (Just p, Object o)
+      | s.sceneId `elem` starts && all (`elem` visualTemplates) [p.template, s.template] ->
+          Object (KeyMap.insert "transition" (String "dissolve") o)
+    (_, v) -> v
+
+{- | 读回 'storyboardJson' 写出的分镜（重新出片前补做看图校对用）。只认它写的字段；
+画面的 @transition@ 不读，写出时按章节重新加。
+-}
+storyboardFromJson :: Value -> Maybe Storyboard
+storyboardFromJson = parseMaybe \v -> flip (withObject "分镜") v \o -> do
+  target <- o .: "target"
+  pacing <- o .:? "pacing" .!= KeyMap.empty
+  chapters <- o .:? "chapters" .!= []
+  scenes <- o .: "scenes"
+  Storyboard
+    <$> o .: "id"
+    <*> o .:? "title" .!= ""
+    <*> o .:? "date" .!= ""
+    <*> o .:? "program" .!= ""
+    <*> target .: "seconds"
+    <*> target .:? "tolerance" .!= 0
+    <*> target .:? "adjust_speed" .!= False
+    <*> (pacing .:? "max_scene_seconds" .!= 0)
+    <*> mapM (withObject "章" \c -> (,) <$> c .: "title" <*> c .: "start") chapters
+    <*> o .:? "assets" .!= Map.empty
+    <*> mapM sceneOf scenes
+ where
+  sceneOf = withObject "画面" \o -> do
+    sentences <- mapM lineOf =<< o .: "lines"
+    Scene
+      <$> o .: "id"
+      <*> o .: "template"
+      <*> o .:? "data" .!= Null
+      <*> o .:? "steps" .!= maximum (1 : map (.step) sentences)
+      <*> pure sentences
+      <*> o .:? "motion"
+      <*> o .:? "min_seconds"
+      <*> o .:? "priority" .!= 0
+      <*> o .:? "item"
+      <*> o .:? "reserve" .!= False
+  lineOf = withObject "配音" \o ->
+    Line <$> o .: "voice" <*> o .: "text" <*> o .:? "step" .!= 1 <*> o .:? "refs" .!= [] <*> o .:? "pause"
 
 sceneJson :: Scene -> Value
 sceneJson s =
@@ -274,6 +351,8 @@ data LineInput = LineInput
   , lineVoice :: Maybe Text
   , lineStep :: Maybe Int
   , lineRefs :: [Text]
+  , linePoint :: Maybe Text
+  -- ^ 这句的要点（上画面的大字），只有统稿的冷开场与结尾用。
   }
 
 instance FromJSON ShotInput where
@@ -286,7 +365,7 @@ instance FromJSON ShotInput where
 
 instance FromJSON LineInput where
   parseJSON = \case
-    String t -> pure (LineInput t Nothing Nothing [])
+    String t -> pure (LineInput t Nothing Nothing [] Nothing)
     value ->
       withObject
         "句子"
@@ -296,6 +375,7 @@ instance FromJSON LineInput where
               <*> o .:? "voice"
               <*> o .:? "step"
               <*> (o .:? "refs" >>= maybe (pure []) refList)
+              <*> o .:? "point"
         )
         value
    where
@@ -358,14 +438,32 @@ data Studio = Studio
   , guide :: Text
   -- ^ 播音稿规范全文。
   , logger :: Log
+  , screen :: Map.Map Text Value -> [Text] -> IO (Map.Map Text (Bool, Text))
+  -- ^ 撰稿之前的看图预审：素材登记与候选配图的编号，返回每张看成了的图能不能播、图里是什么。
+  , banned :: IORef (Set.Set Text)
+  -- ^ 预审判为不能播的图：撰稿再找图时也不列出。
   }
 
-newStudio :: Zz -> Text -> Map.Map Text (Text, Value) -> Day -> Text -> Log -> Map.Map Text Value -> Map.Map Text Text -> IO Studio
-newStudio zz catalog tools day guide logger assets0 sources0 = do
+newStudio :: Zz -> Text -> Map.Map Text (Text, Value) -> Day -> Text -> Log -> (Map.Map Text Value -> [Text] -> IO (Map.Map Text (Bool, Text))) -> Map.Map Text Value -> Map.Map Text Text -> IO Studio
+newStudio zz catalog tools day guide logger screen assets0 sources0 = do
   assets <- newIORef assets0
   sources <- newIORef sources0
   counter <- newIORef 0
-  pure Studio{zz, catalog, tools, assets, sources, day, counter, guide, logger}
+  banned <- newIORef Set.empty
+  pure Studio{zz, catalog, tools, assets, sources, day, counter, guide, logger, screen, banned}
+
+{- | 把候选配图交给看图预审：返回筛图的函数，不能播的去掉，能播的说明后面写上图里是什么。
+看不成的图原样留着（出片前的看图校对还会再看）。
+-}
+screened :: Studio -> [Text] -> IO ((Text, Text) -> Maybe (Text, Text))
+screened studio keys = do
+  known <- readIORef studio.assets
+  verdicts <- studio.screen known keys
+  modifyIORef' studio.banned (Set.union (Map.keysSet (Map.filter (not . fst) verdicts)))
+  pure \(k, line) -> case Map.lookup k verdicts of
+    Just (False, _) -> Nothing
+    Just (True, d) | not (T.null d) -> Just (k, line <> "；图里是：" <> d)
+    _ -> Just (k, line)
 
 addAsset :: Studio -> Text -> Value -> IO ()
 addAsset studio key value = modifyIORef' studio.assets (Map.insert key value)
@@ -404,7 +502,156 @@ data Checked = Checked
   , seconds :: Map.Map Text Double
   -- ^ 每个画面的估计秒数（各句之和）。
   , warnings :: [Text]
+  -- ^ 播音稿的提醒与不退回的质量提示。
+  , returnedLint :: [Hint]
+  -- ^ 作为问题退回的质量提示（已写进 @problems@，文字见 'hintLine'）。
   }
+
+-- | 真真的质量提示（R2）：代码、画面编号与中文说明。
+data Hint = Hint
+  { code :: Text
+  , sceneId :: Text
+  , message :: Text
+  }
+
+hintsOf :: Value -> [Hint]
+hintsOf v =
+  [ Hint{code, sceneId = fromMaybe "" (Zz.textField "scene" h), message = fromMaybe "" (Zz.textField "message" h)}
+  | h <- objectsOf "hints" v
+  , Just code <- [Zz.textField "code" h]
+  ]
+
+{- | 交稿检查时退回给撰稿的提示代码。小图（@image-small@）只作提醒：撰稿多半没有别的图可换。
+模板连用（@template-run@）只有连着的是文字卡时才退回（见 'checkScenes'）：连着几条照片新闻是常态，
+连着一分钟的文字卡不行。
+-}
+returnedHints :: [Text]
+returnedHints = ["figure-is-date", "timeline-short", "voices-single", "anchor-empty", "anchor-repeat", "lower-third-label", "image-repeat-60s", "static-card"]
+
+-- | 非文字画面的模板（与真真的节奏指标相同）。
+visualTemplates :: [Text]
+visualTemplates = ["story", "teasers", "front-page", "map", "chart", "diagram"]
+
+visualScene :: Scene -> Bool
+visualScene s = s.template `elem` visualTemplates
+
+-- | 文字卡一步超过这么多秒算静止（真真的 static-card）。
+staticLimit :: Double
+staticLimit = 12
+
+{- | 连续的文字画面（不是照片、图表之类，见 'visualTemplates'）：每段的秒数与起止画面，按先后。
+@seconds@ 是 'Checked' 里各画面的估计秒数。
+-}
+textRuns :: Map.Map Text Double -> [Scene] -> [(Double, Text, Text)]
+textRuns seconds scenes =
+  [ (sum [Map.findWithDefault 0 x.sceneId seconds | x <- toList g], (NE.head g).sceneId, (NE.last g).sceneId)
+  | g <- NE.groupBy (\a b -> isText a == isText b) scenes
+  , isText (NE.head g)
+  ]
+ where
+  isText x = x.template `notElem` visualTemplates
+
+{- | 连续文字画面超过 @limit@ 秒的地方，写成退回撰稿的问题。
+-}
+textRunProblems :: Double -> Map.Map Text Double -> [Scene] -> [Text]
+textRunProblems limit seconds scenes =
+  [ "从镜头“" <> a <> "”到“" <> b <> "”连续约 " <> tshow (round x :: Int) <> " 秒都是文字画面（不超过 " <> tshow (round limit :: Int) <> " 秒）：中间换成照片或图表，或把照片画面挪到中间"
+  | (x, a, b) <- textRuns seconds scenes
+  , x > limit
+  ]
+
+{- | 这条质量提示要不要退回撰稿（@templates@：画面编号到模板）。代码在 'returnedHints' 里的退回，另外：
+静止画面只超出零点几秒的不退回（秒数是估计的，为这点差别重写一轮不值得）；同一模板连用只有连着的是
+文字卡时才退回。
+-}
+returnedHint :: Map.Map Text Text -> Hint -> Bool
+returnedHint templates h
+  | h.code == "static-card" = any (> staticLimit + 0.5) (secondsIn h.message)
+  | h.code == "template-run" = maybe False (`notElem` visualTemplates) (Map.lookup h.sceneId templates)
+  | otherwise = h.code `elem` returnedHints
+
+{- | 与画面先后有关的质量提示：只交了一部分画面时，前后的画面不是成片里的样子，要按整部分镜算。
+-}
+positionalHints :: [Text]
+positionalHints = ["template-run", "image-repeat-60s", "anchor-repeat"]
+
+{- | 同一张图全片最多用两次（真真的规定）。按先后数，照片画面里超出的图去掉（主图超出时由这个画面的下一张
+图接替）；画面只剩超出的图时原样留着，交给校验。别的模板用到的图只计数。
+-}
+limitImageUses :: Storyboard -> Storyboard
+limitImageUses sb = withScenes (snd (mapAccumL fix Map.empty sb.scenes)) sb
+ where
+  isAsset t = Map.member t sb.assets
+  countIn c ts = foldr (\t -> Map.insertWith (+) t (1 :: Int)) c ts
+  fix counts s = case s.payload of
+    Object o
+      | s.template == "story"
+      , Just (String main) <- KeyMap.lookup "image" o ->
+          let extraObjects = [x | Just (Array xs) <- [KeyMap.lookup "images" o], x <- toList xs]
+              imageOf = \case
+                Object x | Just (String t) <- KeyMap.lookup "image" x -> Just t
+                _ -> Nothing
+              wanted = main : [t | Just t <- map imageOf extraObjects]
+              keep _ [] = []
+              keep c (t : ts)
+                | Map.findWithDefault 0 t c >= 2 = keep c ts
+                | otherwise = t : keep (Map.insertWith (+) t 1 c) ts
+              kept = keep counts wanted
+           in case kept of
+                first : rest
+                  | kept /= wanted ->
+                      let extras = [x | x <- extraObjects, Just t <- [imageOf x], t `elem` rest]
+                          o' = KeyMap.insert "image" (String first) (if null extras then KeyMap.delete "images" o else KeyMap.insert "images" (Array (V.fromList extras)) o)
+                       in (countIn counts kept, s{payload = Object o'})
+                _ -> (countIn counts (filter isAsset (payloadStrings s.payload)), s)
+    _ -> (countIn counts (filter isAsset (payloadStrings s.payload)), s)
+
+-- | 一条质量提示写成问题：“镜头“A05-1”：……”。
+hintLine :: Hint -> Text
+hintLine h = "镜头“" <> h.sceneId <> "”：" <> h.message
+
+-- | 提示里“约 12.3 秒”这样的秒数；“超过 12 秒”的上限不算。
+secondsIn :: Text -> [Double]
+secondsIn message =
+  [ x
+  | piece <- drop 1 (T.splitOn "约 " message)
+  , let (number, rest) = T.breakOn " 秒" piece
+  , not (T.null rest)
+  , Right (x, "") <- [TR.double number]
+  ]
+
+-- | 整部分镜的校验结果。
+data Validated = Validated
+  { estimated :: Maybe Double
+  , problems :: [Text]
+  , warnings :: [Text]
+  , hints :: [Hint]
+  , metrics :: Maybe Value
+  -- ^ 按估计时长算的节奏指标（R3）。
+  }
+
+-- | 节奏指标里没有达到的目标，写成中文。
+targetLines :: Value -> [Text]
+targetLines metrics =
+  [ name m <> " " <> shown v <> "（目标 " <> op <> " " <> shown g <> "）"
+  | t <- objectsOf "targets" metrics
+  , fieldOf "passed" t == Just (Bool False)
+  , Just m <- [Zz.textField "metric" t]
+  , let op = fromMaybe "" (Zz.textField "op" t)
+  , Just v <- [Zz.numberField "value" t]
+  , Just g <- [Zz.numberField "goal" t]
+  ]
+ where
+  name = \case
+    "visual_share" -> "非文字画面占比"
+    "photos" -> "照片数"
+    "items_without_visual" -> "没有照片或图表的稿件"
+    "longest_text_run" -> "最长的连续文字卡段（秒）"
+    "static_share" -> "静止画面占比"
+    "image_repeats" -> "60 秒内重复用图"
+    "hard_cuts" -> "硬切"
+    other -> other
+  shown x = if x == fromIntegral (round x :: Int) then tshow (round x :: Int) else tshow (fromIntegral (round (x * 100) :: Int) / (100 :: Double))
 
 {- | 检查一组画面：拼成只有片头、这些画面与片尾的小分镜，一次登录里校验、查出处、逐句查播音稿。
 @strict@ 为真时，句中数字对不上原文也算问题（简报）；否则记为存疑（深度报告，交给核查）。
@@ -491,12 +738,23 @@ checkScenes studio maxScene strict scenes = do
         _ -> 1.1
       seconds = Map.map (* ratio) raw
       refProblems = ["出处编号“" <> r <> "”不是已知的材料（见材料表）" | r <- unknownRefs]
+      -- 质量提示（R2）：只看交来的这些画面，片头片尾是凑数的。
+      templates = Map.fromList [(s.sceneId, s.template) | s <- scenes]
+      lint = case validated of
+        [Right v] | Zz.isOk v -> [h | h <- hintsOf v, Map.member h.sceneId templates]
+        _ -> []
+      returned = returnedHint templates
+      hintText h = hintLine h <> oneStep h
+      oneStep h = case Map.lookup h.sceneId templates of
+        Just t | h.code == "static-card", t `elem` ["anchor", "quote", "chapter"] -> "（" <> t <> " 只有一步，不能分步：删短配音，或拆成要点不同的两张卡，或改用照片、数字卡、大事记）"
+        _ -> ""
   pure
     Checked
-      { problems = nub (refProblems <> validateProblems <> evidenceFailure <> evidenceProblems <> speechProblems <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences])
+      { problems = nub (refProblems <> validateProblems <> evidenceFailure <> evidenceProblems <> speechProblems <> [hintText h | h <- lint, returned h] <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences])
       , doubts
       , seconds
-      , warnings
+      , warnings = warnings <> [hintText h | h <- lint, not (returned h)]
+      , returnedLint = [h | h <- lint, returned h]
       }
  where
   bookend sid template payload = scene sid template payload [Line{voice = "anchor", text = "本节目由人工智能生成。", step = 1, refs = [], pause = Nothing}]
@@ -533,19 +791,20 @@ relocate ids = go
     Just inner | (_, close) <- T.breakOn "）" inner, not (T.null close), T.length (fst (T.breakOn "）" inner)) < 40 -> T.drop 1 close
     _ -> r
 
--- | 校验整部分镜。返回估计秒数与问题。
-validateBoard :: Studio -> Storyboard -> IO (Maybe Double, [Text], [Text])
+-- | 校验整部分镜：估计秒数、问题、警告、质量提示与节奏指标。
+validateBoard :: Studio -> Storyboard -> IO Validated
 validateBoard studio sb = do
   reply <- Zz.call studio.zz "validate" (object ["storyboard" .= storyboardJson sb])
   pure case reply of
-    Left why -> (Nothing, ["校验没有做成：" <> why], [])
+    Left why -> Validated{estimated = Nothing, problems = ["校验没有做成：" <> why], warnings = [], hints = [], metrics = Nothing}
     Right v ->
-      ( Zz.numberField "estimated_seconds" v
-      , if Zz.isOk v then [] else map (relocate (map (.sceneId) sb.scenes)) (Zz.problemsOf v)
-      , case v of
-          Object o | Just (Array xs) <- KeyMap.lookup "warnings" o -> [t | String t <- toList xs]
-          _ -> []
-      )
+      Validated
+        { estimated = Zz.numberField "estimated_seconds" v
+        , problems = if Zz.isOk v then [] else map (relocate (map (.sceneId) sb.scenes)) (Zz.problemsOf v)
+        , warnings = listOf "warnings" v
+        , hints = hintsOf v
+        , metrics = fieldOf "metrics" v
+        }
 
 -- | 播音稿里不该有的印刷用语与转述套话（真真的 check-speech 之外，本报的要求）。
 broadcastProblems :: Text -> [Text]
@@ -600,15 +859,16 @@ findImagesTool studio budget =
           let request = case params of
                 Object o -> Object (KeyMap.insert "date" (toJSON (show studio.day)) (KeyMap.insert "max" (Number (fromIntegral (maxImages o))) o))
                 other -> other
-          reply <- Zz.call studio.zz "find-images" request
-          case reply of
-            Left why -> pure (LT.errorToolResult ("找图没有做成：" <> why))
-            Right v | not (Zz.isOk v) -> pure (LT.errorToolResult (T.unlines (Zz.problemsOf v)))
-            Right v -> do
-              found <- mapM register (objectsOf "images" v)
-              pure . textResult . T.unlines $
-                (if null found then ["没有找到可用的图。"] else "找到的图（在画面的图片字段里写编号）：" : found)
-                  <> ["没用上的：" <> T.intercalate "；" ns | let ns = listOf "notes" v, not (null ns)]
+          outcome <- findImages studio request
+          barred <- readIORef studio.banned
+          pure case outcome of
+            Left why -> LT.errorToolResult ("找图没有做成：" <> why)
+            Right (found0, notes) ->
+              let (blocked, found) = partition ((`Set.member` barred) . (.key)) found0
+               in textResult . T.unlines $
+                    (if null found then ["没有找到可用的图。"] else "找到的图（在画面的图片字段里写编号）：" : map (("- " <>) . foundLine) found)
+                      <> ["没用上的：" <> T.intercalate "；" notes | not (null notes)]
+                      <> ["另有 " <> tshow (length blocked) <> " 张看图预审判为不能播（别家台标、截图等），没有列出" | not (null blocked)]
  where
   (description, fullParameters) = zzTool studio "find_images"
   -- 文章日期由程序填（当期的日期），不让模型写。
@@ -616,14 +876,94 @@ findImagesTool studio budget =
   maxImages o = case KeyMap.lookup "max" o of
     Just (Number n) -> max 1 (min 4 (round n)) :: Int
     _ -> 3
-  register image = do
+
+{- | 到维基共享资源检索资料照片（@limit@ 张），登记成素材。说明写文件名与文件说明（图里是什么），
+署名写作者与许可。台湾当局官方的照片、地图、旗帜在检索时就筛掉了（'searchCommons'）。
+-}
+commonsPhotos :: Http -> Studio -> Int -> Text -> IO (Either Text [Found])
+commonsPhotos http studio limit query = do
+  hits <- searchCommons http limit query
+  case hits of
+    Left why -> pure (Left why)
+    Right files -> Right . concat <$> forM files \file -> do
+      outcome <- findImages studio (object ["url" .= file.page, "media" .= credit file, "max" .= (1 :: Int)])
+      -- 文件页的“说明”多半是缩略图的版本说明；撰稿要看的是文件名与文件说明（图里是什么）。
+      pure (either (const []) (\(fs, _) -> [Found{key = f.key, url = f.url, credit = f.credit, width = f.width, height = f.height, caption = about file, small = f.small, fresh = f.fresh} | f <- fs, f.fresh]) outcome)
+ where
+  about file =
+    let name = T.strip (T.replace "_" " " (fst (T.breakOnEnd "." (fromMaybe file.title (T.stripPrefix "File:" file.title)))))
+        named = T.dropWhileEnd (== '.') name
+     in fitText 80 (named <> (if T.null file.description then "" else "；" <> file.description))
+  -- 署名里不能有链接（真真的规定）：作者一栏是链接或网址时只写许可。
+  credit file =
+    let artist = if any (`T.isInfixOf` T.toLower file.artist) ["http", "www.", ".com", ".org", "/"] then "" else file.artist
+     in fitText 40 ("维基共享资源：" <> (if T.null artist then "" else fitText 16 artist <> "，") <> file.license)
+
+-- | 找到并登记成素材的一张图。
+data Found = Found
+  { key :: Text
+  , url :: Text
+  -- ^ 图片的原地址。
+  , credit :: Text
+  , width :: Int
+  , height :: Int
+  , caption :: Text
+  , small :: Bool
+  -- ^ 原图宽不到 800 像素，铺满画面会发虚。
+  , fresh :: Bool
+  -- ^ 这次新登记的；假的是以前从别的网页找到过的同一张图。
+  }
+
+{- | 从一个网页找图（@zz find-images@），把图登记成素材（编号 web-序号）。同一个文件只登记一次：
+真真按感知散列把转载的同一张图合并成同一个文件，以前登记过的返回原来的编号（@fresh@ 为假）。
+返回找到的图与没用上的图的说明。
+-}
+findImages :: Studio -> Value -> IO (Either Text ([Found], [Text]))
+findImages studio request = do
+  reply <- Zz.call studio.zz "find-images" request
+  case reply of
+    Left why -> pure (Left why)
+    Right v | not (Zz.isOk v) -> pure (Left (T.intercalate "；" (Zz.problemsOf v)))
+    Right v -> do
+      let images = [(file, image) | image <- objectsOf "images" v, Just file <- [Zz.textField "file" image]]
+          (maps, photos) = partition (looksLikeMap . snd) images
+      found <- mapM (register (Zz.textField "credit" v)) photos
+      pure (Right (found, listOf "notes" v <> ["看起来是地图或旗帜，不用：" <> fromMaybe "" (Zz.textField "url" image) | (_, image) <- maps]))
+ where
+  -- 地图要按中国大陆的标准审过才能用（真真的 map 模板经人确认后才启用），网页上的地图一律不用；旗帜、徽章也不是新闻照片。
+  looksLikeMap image =
+    let address = T.toLower (fromMaybe "" (Zz.textField "url" image))
+        caption = T.toLower (fromMaybe "" (Zz.textField "caption" image))
+     in any (`T.isInfixOf` address) ["map.", "map_", "map-", "_map", "-map", "/map", "%20map", "karte", "locator", "orthographic", "projection", ".svg", "flag_of", "flag-of", "coat_of_arms", "emblem"]
+          || any (`T.isInfixOf` caption) ["地图", "示意图", "map of", " map", "locator"]
+  register fallback (file, image) = do
     n <- atomicModifyIORef' studio.counter \k -> (k + 1, k + 1)
-    let key = "web-" <> tshow n
-        file = fromMaybe "" (Zz.textField "file" image)
-        credit = fromMaybe "原文网页" (Zz.textField "credit" image)
-        size = maybe "" (\w -> tshow (round w :: Int)) (Zz.numberField "width" image) <> "×" <> maybe "" (\h -> tshow (round h :: Int)) (Zz.numberField "height" image)
-    addAsset studio key (imageAsset file credit)
-    pure ("- " <> key <> "：" <> size <> "，署名 " <> credit)
+    let credit = fromMaybe (fromMaybe "原文网页" fallback) (Zz.textField "credit" image)
+        candidate = "web-" <> tshow n
+        sameFile a = Zz.textField "file" a == Just file
+    (key, fresh) <- atomicModifyIORef' studio.assets \known ->
+      case [k | (k, a) <- Map.toList known, sameFile a] of
+        k : _ -> (known, (k, False))
+        [] -> (Map.insert candidate (imageAsset file credit) known, (candidate, True))
+    pure
+      Found
+        { key
+        , url = fromMaybe "" (Zz.textField "url" image)
+        , credit
+        , width = maybe 0 round (Zz.numberField "width" image)
+        , height = maybe 0 round (Zz.numberField "height" image)
+        , caption = fromMaybe "" (Zz.textField "caption" image)
+        , small = fieldOf "small" image == Just (Bool True)
+        , fresh
+        }
+
+-- | 给撰稿看的一行：编号、尺寸、署名、说明。
+foundLine :: Found -> Text
+foundLine f =
+  f.key <> "：" <> tshow f.width <> "×" <> tshow f.height <> "，署名 " <> f.credit
+    <> (if T.null f.caption then "" else "，说明：" <> clip 50 f.caption)
+    <> (if f.small then "（小图，铺满画面会发虚，尽量不用）" else "")
+    <> (if f.fresh then "" else "（以前找到过的同一张图）")
 
 -- | 做图表：当场核对出处，合格的登记为素材。
 makeChartTool :: Studio -> IORef Int -> LT.SomeTool
@@ -705,6 +1045,12 @@ withoutProperty name = \case
 pacingLimit :: Double -> Double
 pacingLimit configured = configured * 1.1
 
+{- | 整部分镜的画面节奏上限：再宽一些。交稿时已经按 'pacingLimit' 查过；拼成整部以后停顿随前后画面变化，
+估计的秒数会差零点几秒，定稿时为这点差别删掉整个画面不值得。
+-}
+boardLimit :: Double -> Double
+boardLimit configured = configured * 1.25
+
 -- | 片尾说明里的“撰稿：模型”：去掉提供商前缀，几个模型用顿号连起来，不超过 40 字。
 modelCredit :: [StepReport] -> Text
 modelCredit reports = clip 40 ("撰稿：" <> T.intercalate "、" (nub [short r.model | r <- reports, not (T.null r.model)]))
@@ -721,6 +1067,18 @@ digitsIn = T.any (\c -> isDigit c || c `elem` ("〇一二三四五六七八九�
 
 clip :: Int -> Text -> Text
 clip n t = if T.length t > n then T.take n t <> "…" else t
+
+-- | 截到不超过 @n@ 个字（连同省略号），用于有字数上限的画面字段。
+fitText :: Int -> Text -> Text
+fitText n t = if T.length t > n then T.take (n - 1) t <> "…" else t
+
+-- | 画面数据里的全部字符串（找用到的素材编号）。
+payloadStrings :: Value -> [Text]
+payloadStrings = \case
+  String t -> [t]
+  Array xs -> concatMap payloadStrings (toList xs)
+  Object o -> concatMap payloadStrings (KeyMap.elems o)
+  _ -> []
 
 round1 :: Double -> Double
 round1 x = fromIntegral (round (x * 10) :: Int) / 10

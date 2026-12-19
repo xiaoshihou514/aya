@@ -26,7 +26,7 @@ import Aya.Json (configOptions)
 import Aya.Llm (LlmConfig)
 import Aya.Toml (decodeTomlFile)
 import Aya.Types (Board (..), Desk, Source, SourceFile (..))
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, genericParseJSON)
 import Data.List (nub)
 import Data.Text (Text)
@@ -259,6 +259,8 @@ data VideoConfig = VideoConfig
   -- ^ 配音后端：@local@（在运行 zz 的远程机器上用处理器配音）或 @command@（用 @speech_command@ 起的工作进程，例如到实验室 GPU）。
   , speechCommand :: [Text]
   -- ^ @command@ 后端的启动命令（参数列表）；@$ZZ_ROOT@ 是远程的真真仓库。
+  , look :: Maybe Text
+  -- ^ 画面风格：@flat@（平面）或 @diorama@（纸模沙盘）；不写时用真真的默认。
   , model :: Maybe Text
   , thinkingLevel :: Maybe Text
   , briefing :: BriefingConfig
@@ -280,6 +282,8 @@ data BriefingConfig = BriefingConfig
   -- ^ 一个画面（一步）的配音不超过这么多秒。
   , imageBudget :: Int
   -- ^ 要闻撰稿最多从原文网页找几次图。
+  , commonsImages :: Int
+  -- ^ 原文网页的图不够时，按编导写的检索词从维基共享资源取几张资料照片（0 不用）。
   , model :: Maybe Text
   , thinkingLevel :: Maybe Text
   , maxTurns :: Int
@@ -306,6 +310,8 @@ data DeepConfig = DeepConfig
   , chartBudget :: Int
   , previewBudget :: Int
   -- ^ 每部分最多找几次图、做几张图表、预览几次画面。
+  , commonsImages :: Int
+  -- ^ 每个检索词从维基共享资源取几张照片（0 不用）。
   , factCheck :: Bool
   -- ^ 是否逐句核查。
   , model :: Maybe Text
@@ -336,6 +342,7 @@ loadConfig path = do
     unknownPrograms -> fail ("未知的视频节目：" <> T.unpack (T.intercalate "、" unknownPrograms) <> "；可用的有 briefing、deep")
   unless (config.video.speechBackend `elem` ["local", "command"]) (fail "[video] speech_backend 只能是 local 或 command")
   when (config.video.speechBackend == "command" && null config.video.speechCommand) (fail "[video] speech_backend 为 command 时要写 speech_command")
+  forM_ config.video.look \l -> unless (l `elem` ["flat", "diorama"]) (fail "[video] look 只能是 flat（平面）或 diorama（纸模沙盘）")
   pure config
 
 loadSources :: FilePath -> IO [Source]

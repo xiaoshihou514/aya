@@ -18,6 +18,8 @@ module Aya.Video.Zz (
   push,
   fetch,
   render,
+  remote,
+  quoted,
   isOk,
   problemsOf,
   textField,

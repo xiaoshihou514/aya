@@ -23,6 +23,7 @@ import Aya.Steps.Common (articleIndex, articleText, stepEnv)
 import Aya.Typst (frontPageImage)
 import Aya.Video.Briefing (makeBriefing)
 import Aya.Video.Deep (makeDeep)
+import Aya.Video.Proof (proofImages, screenImages)
 import Aya.Video.Shots
 import Aya.Video.Zz (Zz)
 import Aya.Video.Zz qualified as Zz
@@ -34,7 +35,7 @@ import Data.Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
-import Data.IORef (readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -42,8 +43,8 @@ import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
-import System.FilePath ((</>))
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive, removePathForcibly)
+import System.FilePath (takeFileName, (</>))
 
 data VideoOptions = VideoOptions
   { only :: [Text]
@@ -56,6 +57,8 @@ data VideoOptions = VideoOptions
   -- ^ 不调用模型：用 @video/<节目>/storyboard.json@ 重新出片。
   , script :: Maybe FilePath
   -- ^ 不调用模型：按这份分镜出片（节目由分镜的 @id@ 决定）。
+  , proof :: Bool
+  -- ^ 用现成的分镜重新出片时（@reuseStoryboard@、@script@）也先看图校对（要调用能看图的模型）。
   }
 
 -- | 一个节目的结果。
@@ -111,7 +114,16 @@ runVideo env directory options = do
       unless (null failed) (alert logger ("没有出片的节目：" <> T.intercalate "、" failed))
       pure (null failed)
     _ -> do
-      alert logger ("取不到真真的模板目录或工具说明：" <> T.intercalate "；" [why | Left why <- [catalog, schema]])
+      -- zz 答了 ok 为假（例如远程的 zz 与配置对不上）时，把它的问题写出来，不留空白的原因。
+      let why = \case
+            Left problem -> [problem]
+            Right v
+              | Zz.isOk v -> []
+              | otherwise -> case Zz.problemsOf v of
+                  [] -> ["zz 答了失败，没有说明"]
+                  ps -> ps
+          reasons = concatMap why [catalog, schema]
+      alert logger ("取不到真真的模板目录或工具说明：" <> (if null reasons then "结果里没有模板目录" else T.intercalate "；" reasons))
       pure False
  where
   skipped o = KeyMap.lookup "skipped" o.summary == Just (Bool True)
@@ -179,6 +191,9 @@ runProgram base zz directory options given edition catalog tools guide frontPage
       logger = within (label program) base.logger
       folder = directory </> "video" </> T.unpack program
   createDirectoryIfMissing True folder
+  removePathForcibly (folder </> "screen")
+  screenReports <- newIORef []
+  prebanned <- newIORef Set.empty
   made <-
     if isJust given
       then pure (Left (fromMaybe Null given))
@@ -192,7 +207,15 @@ runProgram base zz directory options given edition catalog tools guide frontPage
         env <- case program of
           "briefing" -> stepEnv base (orElse cfg.briefing.model cfg.model) (orElse cfg.briefing.thinkingLevel cfg.thinkingLevel)
           _ -> stepEnv base (orElse cfg.deep.model cfg.model) (orElse cfg.deep.thinkingLevel cfg.thinkingLevel)
-        studio <- newStudio zz catalog tools edition.day guide logger (initialAssets edition program frontPage) (initialSources edition program)
+        -- 看图预审：各次调用的缩略图放在各自的目录里（几批撰稿同时预审）。
+        screenCount <- newIORef (0 :: Int)
+        let screener assets keys = do
+              n <- atomicModifyIORef' screenCount (\c -> (c + 1, c + 1))
+              (verdicts, reports) <- screenImages base logger zz directory (folder </> "screen" </> show n) assets keys
+              modifyIORef' screenReports (<> reports)
+              modifyIORef' prebanned (Set.union (Map.keysSet (Map.filter (not . fst) verdicts)))
+              pure verdicts
+        studio <- newStudio zz catalog tools edition.day guide logger screener (initialAssets edition program frontPage) (initialSources edition program)
         m <- case program of
           "briefing" -> makeBriefing env studio edition (if frontPage then Just "frontpage" else Nothing)
           _ -> do
@@ -201,26 +224,45 @@ runProgram base zz directory options given edition catalog tools guide frontPage
             makeDeep env studio reader edition trail
         known <- readIORef studio.assets
         texts <- readIORef studio.sources
-        pure (Right (Made{board = withAssets known <$> m.board, reports = m.reports, notes = m.notes, extras = m.extras}, texts))
+        screened' <- readIORef screenReports
+        pure (Right (Made{board = withAssets known <$> m.board, reports = m.reports <> screened', notes = m.notes, extras = m.extras}, texts))
   case made of
     Right (m, _) | Nothing <- m.board -> do
       mapM_ (say logger) m.notes
       pure Outcome{program, rendered = False, summary = KeyMap.fromList ["skipped" .= True, "notes" .= m.notes], reports = m.reports}
     _ -> do
-      (board, notes, reports) <- case made of
-        Left board -> pure (board, [], [])
+      (board0, notes, reports, estimated) <- case made of
+        Left board
+          | options.proof, Just sb0 <- storyboardFromJson board -> do
+              -- 现成的分镜也可以补做看图校对：素材登记都在分镜里。
+              (proofed, proofReports) <- proofImages base logger zz directory folder Set.empty sb0
+              (sb, metrics) <- finalize zz logger proofed
+              pure (sb, [], proofReports, metrics)
+          | options.proof -> do
+              warn logger "读不懂现成的分镜，没有做看图校对"
+              pure (board, [], [], Nothing)
+          | otherwise -> pure (board, [], [], Nothing)
         Right (m, texts) -> do
           forM_ m.extras \(name, value) -> writeJson (folder </> name) value
-          sb <- maybe (fail "没有分镜") (finalize zz logger) m.board
+          made' <- maybe (fail "没有分镜") pure m.board
+          -- 播出前看图：不合出版规范的图全片去掉，图文不符的从那个画面去掉。
+          barred <- readIORef prebanned
+          (proofed, proofReports) <- proofImages base logger zz directory folder barred made'
+          (sb, metrics) <- finalize zz logger proofed
           recordEvidence zz logger folder sb texts
-          pure (sb, m.notes, m.reports)
+          pure (sb, m.notes, m.reports <> proofReports, metrics)
+      -- 画面风格按配置写进分镜（分镜自己写了的不改），重新出片时也用配置里的风格。
+      let board = case (cfg.look, board0) of
+            (Just l, Object o) | not (KeyMap.member "look" o) -> Object (KeyMap.insert "look" (String l) o)
+            _ -> board0
       writeJson (folder </> "storyboard.json") board
       mapM_ (say logger) notes
+      let planned = KeyMap.fromList (["notes" .= notes] <> ["estimated_metrics" .= v | Just v <- [estimated]])
       if options.noRender
-        then pure Outcome{program, rendered = False, summary = KeyMap.fromList ["notes" .= notes, "storyboard" .= (folder </> "storyboard.json")], reports}
+        then pure Outcome{program, rendered = False, summary = KeyMap.insert "storyboard" (toJSON (folder </> "storyboard.json")) planned, reports}
         else do
           outcome <- withMVar renderLock \_ -> renderProgram base zz directory folder options logger program board
-          pure Outcome{program, rendered = fst outcome, summary = KeyMap.insert "notes" (toJSON notes) (snd outcome), reports}
+          pure Outcome{program, rendered = fst outcome, summary = snd outcome <> planned, reports}
  where
   label = \case
     "briefing" -> "简报"
@@ -243,31 +285,56 @@ recordEvidence zz logger folder board texts = do
         let count k = maybe "?" (T.pack . show . (round :: Double -> Int)) (Zz.numberField k v)
         say logger ("全片的出处检查：不符 " <> count "mismatch" <> " 处，查不到 " <> count "unknown" <> " 处（只作记录，见 evidence.json）")
 
-{- | 定稿：把工作台里登记的素材放进分镜，整体校验；有问题的画面（片头、片尾除外）去掉再校验一次。
+{- | 定稿：把工作台里登记的素材放进分镜，同一张图超过两次的先从照片画面里去掉（'limitImageUses'），
+整体校验；有问题的画面（片头、片尾除外）去掉再校验一次。
+返回分镜与按估计时长算的节奏指标（R3）；没达到目标的指标与质量提示的条数写进日志。
 -}
-finalize :: Zz -> Log -> Storyboard -> IO Value
-finalize zz logger sb0 = do
-  check sb0 >>= \case
-    [] -> pure (storyboardJson sb0)
+finalize :: Zz -> Log -> Storyboard -> IO (Value, Maybe Value)
+finalize zz logger board = do
+  let sb0 = limitImageUses board
+  (problems0, reply0) <- check sb0
+  (sb, reply) <- case problems0 of
+    [] -> pure (sb0, reply0)
     problems -> do
       let bad = nub [sid | p <- problems, sid <- scenesIn p, sid `notElem` ["opening", "outro"]]
           sb1 = withScenes [s | s <- sb0.scenes, s.sceneId `notElem` bad] sb0
       warn logger ("分镜没有通过校验，去掉画面 " <> T.intercalate "、" bad <> " 再试：" <> T.intercalate "；" (take 6 problems))
-      remaining <- if null bad then pure problems else check sb1
+      (remaining, reply1) <- if null bad then pure (problems, reply0) else check sb1
       unless (null remaining) (alert logger ("分镜仍有问题，出片可能失败：" <> T.intercalate "；" (take 6 remaining)))
-      pure (storyboardJson sb1)
+      pure (sb1, reply1)
+  let metrics = reply >>= metricsOf
+  forM_ reply (reportQuality logger "分镜（估计）")
+  pure (storyboardJson sb, metrics)
  where
   check sb = do
     reply <- Zz.call zz "validate" (object ["storyboard" .= storyboardJson sb])
     pure case reply of
-      Left why -> ["校验没有做成：" <> why]
-      Right v | Zz.isOk v -> []
-      Right v -> relocated sb (Zz.problemsOf v)
+      Left why -> (["校验没有做成：" <> why], Nothing)
+      Right v | Zz.isOk v -> ([], Just v)
+      Right v -> (relocated sb (Zz.problemsOf v), Just v)
   relocated sb = map (relocate (map (.sceneId) sb.scenes))
   -- 问题里的“镜头“编号””。
   scenesIn p = case T.breakOn "镜头“" p of
     (_, rest) | not (T.null rest) -> let (sid, more) = T.breakOn "”" (T.drop 3 rest) in sid : scenesIn more
     _ -> []
+
+metricsOf :: Value -> Maybe Value
+metricsOf = \case
+  Object o -> KeyMap.lookup "metrics" o
+  _ -> Nothing
+
+-- | 把质量提示（按代码计数）与没达到的节奏目标写进日志。
+reportQuality :: Log -> Text -> Value -> IO ()
+reportQuality logger label v = do
+  let counts = Map.toList (Map.fromListWith (+) [(h.code, 1 :: Int) | h <- hintsOf v])
+  unless (null counts) (say logger (label <> "的质量提示：" <> T.intercalate "，" [c <> " " <> tshow n | (c, n) <- counts]))
+  forM_ (metricsOf v) \m -> case targetLines m of
+    [] -> say logger (label <> "的节奏指标都达到了目标")
+    failed -> warn logger (label <> "的节奏指标没达到：" <> T.intercalate "；" failed)
+
+-- | 质量提示按代码计数。
+hintCounts :: Value -> Value
+hintCounts v = toJSON (Map.fromListWith (+) [(h.code, 1 :: Int) | h <- hintsOf v])
 
 -- | 出片并取回。返回是否出片与记录。
 renderProgram :: Env -> Zz -> FilePath -> FilePath -> VideoOptions -> Log -> Text -> Value -> IO (Bool, Object)
@@ -305,18 +372,46 @@ renderProgram env zz directory folder options logger program board = do
       if ok && hasVideo
         then say logger ("成片已写入 " <> T.pack video <> "，时长 " <> maybe "?" (T.pack . show . round1) (Zz.numberField "duration" result) <> " 秒")
         else alert logger ("出片没有完成（" <> fromMaybe "?" (Zz.textField "stage" result) <> "）：" <> T.intercalate "；" (take 6 (Zz.problemsOf result)))
+      when ok (reportQuality logger "成片" result)
+      -- 联络表（R4）：每个画面每一步一格，取回到 video/<节目>/sheet/，看片之前先过一遍。
+      sheet <- if ok then contactSheet zz logger out folder else pure []
       pure
         ( ok && hasVideo
         , KeyMap.fromList
             ( [ "video" .= (if hasVideo then Just video else Nothing)
               , "draft" .= options.draft
+              , "hint_counts" .= hintCounts result
+              , "sheet" .= sheet
               ]
-                <> [(Key.fromText k, v) | k <- ["duration", "scenes", "dropped", "added", "speed", "speech", "check", "warnings", "stage", "problems", "timings"], Just v <- [KeyMap.lookup (Key.fromText k) fields]]
+                <> [(Key.fromText k, v) | k <- ["duration", "scenes", "dropped", "added", "speed", "speech", "check", "warnings", "stage", "problems", "timings", "metrics", "music", "transitions", "subtitles_burned"], Just v <- [KeyMap.lookup (Key.fromText k) fields]]
             )
         )
  where
   round1 :: Double -> Double
   round1 x = fromIntegral (round (x * 10) :: Int) / 10
+
+-- | 出联络表并取回，返回本机的各页 PNG。
+contactSheet :: Zz -> Log -> Text -> FilePath -> IO [FilePath]
+contactSheet zz logger out folder = do
+  reply <- Zz.call zz "sheet" (object ["out" .= out, "dest" .= (out <> "/sheet")])
+  case reply of
+    Left why -> warn logger ("联络表没有做成：" <> why) >> pure []
+    Right v | not (Zz.isOk v) -> warn logger ("联络表没有做成：" <> T.intercalate "；" (Zz.problemsOf v)) >> pure []
+    Right v -> do
+      let local = folder </> "sheet"
+      exists <- doesDirectoryExist local
+      when exists (removeDirectoryRecursive local)
+      got <- Zz.fetch zz (out <> "/sheet") folder
+      case got of
+        Left why -> warn logger ("联络表没有取回：" <> why) >> pure []
+        Right () -> do
+          let pages = [local </> takeFileName (T.unpack p) | String p <- pagesOf v]
+          say logger ("联络表 " <> tshow (length pages) <> " 页：" <> T.pack local)
+          pure pages
+ where
+  pagesOf = \case
+    Object o | Just (Array ps) <- KeyMap.lookup "pages" o -> toList ps
+    _ -> []
 
 -- | 一开始就有的素材：配图（img-稿件编号，深度报道是 img-F1）与头版。
 initialAssets :: Edition -> Text -> Bool -> Map.Map Text Value

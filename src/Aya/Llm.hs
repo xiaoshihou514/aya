@@ -17,7 +17,7 @@ module Aya.Llm (
 
 import Aya.Json (configOptions)
 import Baize.AI qualified as B
-import Baize.ModelSchema (ModelThinkingLevel (..), ThinkingLevel (..))
+import Baize.ModelSchema (Modality (..), ModelThinkingLevel (..), ThinkingLevel (..))
 import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (..), genericParseJSON, genericToJSON, object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (maybeToList)
@@ -41,21 +41,22 @@ data ProxyConfig = ProxyConfig
   }
   deriving stock (Show, Generic)
 
-{- | 反代上的一个模型。配置里可以只写模型编号，也可以写成 @{ id = …, reasoning = true }@：
-支持推理的模型会按思考强度发送 @reasoning_effort@，包括 @xhigh@。
+{- | 反代上的一个模型。配置里可以只写模型编号，也可以写成 @{ id = …, reasoning = true, images = true }@：
+支持推理的模型会按思考强度发送 @reasoning_effort@，包括 @xhigh@；@images@ 为真的模型能看图（播出前的看图校对要用）。
 -}
 data ProxyModel = ProxyModel
   { modelId :: Text
   , reasoning :: Bool
+  , images :: Bool
   }
   deriving stock (Show)
 
 instance FromJSON ProxyModel where
-  parseJSON (String identifier) = pure (ProxyModel identifier False)
-  parseJSON value = withObject "ProxyModel" (\o -> ProxyModel <$> o .: "id" <*> o .:? "reasoning" .!= False) value
+  parseJSON (String identifier) = pure (ProxyModel identifier False False)
+  parseJSON value = withObject "ProxyModel" (\o -> ProxyModel <$> o .: "id" <*> o .:? "reasoning" .!= False <*> o .:? "images" .!= False) value
 
 instance ToJSON ProxyModel where
-  toJSON m = object ["id" .= m.modelId, "reasoning" .= m.reasoning]
+  toJSON m = object ["id" .= m.modelId, "reasoning" .= m.reasoning, "images" .= m.images]
 
 proxyOptions :: Options
 proxyOptions = configOptions{fieldLabelModifier = \field -> if field == "proxyId" then "id" else fieldLabelModifier configOptions field}
@@ -141,7 +142,7 @@ proxyProvider proxy =
 
 -- | 反代上的一个聊天模型。支持推理的模型把 xhigh 显式映射为服务接受的字符串，否则白泽会降为 high。
 chatModel :: ProxyConfig -> ProxyModel -> B.Model 'B.OpenAICompletions
-chatModel proxy ProxyModel{modelId = identifier, reasoning} =
+chatModel proxy ProxyModel{modelId = identifier, reasoning, images} =
   B.KnownModel
     B.WOpenAICompletions
     Nothing
@@ -149,6 +150,7 @@ chatModel proxy ProxyModel{modelId = identifier, reasoning} =
       { B.mfContextWindow = proxy.contextWindow
       , B.mfMaxTokens = 32000
       , B.mfReasoning = reasoning
+      , B.mfInput = [TextModality] <> [ImageModality | images]
       , B.mfThinkingLevelMap = if reasoning then Just (Map.fromList [(MTLLevel TLXhigh, Just "xhigh")]) else Nothing
       }
 

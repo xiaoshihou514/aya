@@ -108,6 +108,7 @@ parser =
       <*> switch (long "no-render" <> help "只写分镜（video/<节目>/storyboard.json），不出片")
       <*> switch (long "rerender" <> help "不调用模型：用 video/<节目>/storyboard.json 重新出片")
       <*> optional (strOption (long "script" <> metavar "文件" <> help "不调用模型：按这份分镜出片（节目由分镜的 id 决定）"))
+      <*> switch (long "proof" <> help "与 --rerender 或 --script 同用：出片前先看图校对（调用能看图的模型），不合规范、图文不符的图去掉")
   stepHelp = "（可重复）：" <> T.unpack (T.intercalate "、" [name <> "（" <> label <> "）" | (name, label) <- stepNames])
   runOptions =
     RunOptions

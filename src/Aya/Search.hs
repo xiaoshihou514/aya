@@ -1,12 +1,14 @@
-{- | 公开信息检索：必应新闻（RSS 接口，不需要密钥）与维基百科（MediaWiki 接口）。
+{- | 公开信息检索：必应新闻（RSS 接口，不需要密钥）、维基百科与维基共享资源（MediaWiki 接口）。
 
 深度报道用它查背景与各方报道。必应新闻的链接是跳转地址，这里取出其中的原文地址；
-维基百科的条目用接口取纯文本，简体中文按 @zh-cn@ 转换。
+维基百科的条目用接口取纯文本，简体中文按 @zh-cn@ 转换。深度报告的视频从维基共享资源找照片。
 -}
 module Aya.Search (
   Hit (..),
+  CommonsFile (..),
   searchNews,
   searchWikipedia,
+  searchCommons,
   readWikipedia,
   wikipediaPage,
   hostOf,
@@ -14,10 +16,14 @@ module Aya.Search (
 
 import Aya.Feed (cleanText, elementText, htmlToText)
 import Aya.Http (Http, fetchApi, fetchText)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import System.IO.Unsafe (unsafePerformIO)
 import Data.Aeson (Value (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (parseEither)
 import Data.Foldable (toList)
+import Data.List (sortOn)
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -115,6 +121,100 @@ readWikipedia http limit lang title = do
     case KeyMap.elems pages of
       Object page : _ -> fromMaybe "" <$> page .:? "extract"
       _ -> pure ""
+
+-- | 维基共享资源上的一个图片文件：文件页地址、原图尺寸、作者、许可与文件说明。
+data CommonsFile = CommonsFile
+  { title :: Text
+  , page :: Text
+  , width :: Int
+  , height :: Int
+  , artist :: Text
+  , license :: Text
+  , description :: Text
+  }
+  deriving stock (Show)
+
+{- | 在维基共享资源里检索照片（只要位图，不要 SVG），按相关度排，最多 @limit@ 个。
+地图、旗帜、徽章、示意图一律不要：地图要按中国大陆的标准审过才能用（见视频的地图规定），
+旗帜与徽章不是新闻照片。台湾当局机构发布或拍摄其官方场面的照片也不要（文件名、说明或作者里有
+“中華民國”“總統府”等，见 'rocOfficial'）：按“中国外交部记者会”检索，排在前面的常是这类照片。
+许可是共享资源的自由许可，作者与许可随图署名。
+-}
+searchCommons :: Http -> Int -> Text -> IO (Either Text [CommonsFile])
+searchCommons http limit query = attempt (1 :: Int)
+ where
+  -- 共享资源的检索按来源地址限制并发，同时来的请求多了会答“too busy”（这时没有 query 字段，不能当成
+  -- 没检索到）：全程序的检索排队一个一个来，还忙就等一会儿再试，最多三次。
+  attempt n = do
+    body <-
+      withMVar commonsLock \_ -> fetchApi
+        http
+        ( "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch="
+            <> encode (query <> " filetype:bitmap")
+            <> "&prop=imageinfo&iiprop=url%7Csize%7Cextmetadata&iiextmetadatafilter=Artist%7CLicenseShortName%7CImageDescription&iiextmetadatalanguage=zh"
+        )
+    let parsed = do
+          text <- body
+          value <- either (Left . T.pack) Right (eitherDecodeStrict (TE.encodeUtf8 text))
+          case value of
+            Object o | Just (Object e) <- KeyMap.lookup "error" o -> Left (maybe "接口出错" (\case String t -> t; _ -> "接口出错") (KeyMap.lookup "info" e))
+            _ -> pure ()
+          files <- either (Left . T.pack) Right (parseEither pages value)
+          Right (take limit [f | (_, f) <- sortOn fst files, usable f])
+    case parsed of
+      Left _ | n < 3 -> threadDelay (n * 5000000) >> attempt (n + 1)
+      _ -> pure parsed
+  pages = withObject "commons" \o -> do
+    q <- o .:? "query"
+    case q of
+      Nothing -> pure []
+      Just q' -> do
+        ps <- q' .: "pages"
+        case ps of
+          Object m -> pure (mapMaybe file (KeyMap.elems m))
+          _ -> pure []
+  file = \case
+    Object p -> do
+      String title <- KeyMap.lookup "title" p
+      Number index <- KeyMap.lookup "index" p
+      Array infos <- KeyMap.lookup "imageinfo" p
+      Object info <- headMaybe (toList infos)
+      String page <- KeyMap.lookup "descriptionurl" info
+      Number w <- KeyMap.lookup "width" info
+      Number h <- KeyMap.lookup "height" info
+      let meta key = case KeyMap.lookup "extmetadata" info of
+            Just (Object m) | Just (Object v) <- KeyMap.lookup key m, Just (String t) <- KeyMap.lookup "value" v -> htmlToText t
+            _ -> ""
+      pure (index, CommonsFile{title, page, width = truncate w, height = truncate h, artist = T.strip (meta "Artist"), license = T.strip (meta "LicenseShortName"), description = T.strip (meta "ImageDescription")})
+    _ -> Nothing
+  headMaybe = \case
+    x : _ -> Just x
+    [] -> Nothing
+  usable f =
+    f.width >= 1200
+      && f.height >= 600
+      && not (T.null f.license)
+      && not (any (`T.isInfixOf` T.toLower f.title) excluded)
+      && not (rocOfficial (T.unwords [f.title, f.description, f.artist]))
+  excluded = ["map", "karte", "carte", "mapa", "карта", "地图", "locator", "location", "flag", "coat of arms", "coat_of_arms", "emblem", "seal of", "logo", "diagram", "chart", "graph", "orthographic", ".svg", ".gif", ".tif", "relief", "topograph", "border", "boundary"]
+
+-- | 维基共享资源检索的排队锁（全程序一个）。
+commonsLock :: MVar ()
+commonsLock = unsafePerformIO (newMVar ())
+{-# NOINLINE commonsLock #-}
+
+{- | 文件名、说明或作者显示这是台湾当局机构发布的、或拍的是其官方场面的照片（按中国大陆的规范不能用）。
+只是一道粗筛：图里实际有什么由出片前的看图校对把关。
+-}
+rocOfficial :: Text -> Bool
+rocOfficial raw =
+  any (`T.isInfixOf` t) ["中華民國", "中华民国", "總統府", "总统府", "行政院", "立法院", "監察院", "考試院", "青天白日", "國軍", "國防部", "republic of china"]
+    || (any (`T.isInfixOf` t) ["taiwan", "taipei", "臺灣", "台灣", "臺北", "台北"] && any (`T.isInfixOf` t) official)
+ where
+  -- “中华人民共和国”的英文里也有 republic of china，先去掉。
+  t = T.replace "people's republic of china" "" (T.replace "people’s republic of china" "" (T.toLower raw))
+  -- 军事类的词不算：“美舰过航台湾海峡”这类照片可以用，台军的照片由看图校对把关。
+  official = ["president", "presidential", "ministry", "minister", "legislative", "executive yuan", "national day", "總統", "总统", "部長", "部长", "外交部", "國慶", "国庆"]
 
 -- | 维基百科的接口地址；中文按简体转换。
 api :: Text -> Text
