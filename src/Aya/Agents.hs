@@ -17,7 +17,7 @@ module Aya.Agents (
   stale,
 ) where
 
-import Aya.Collect (Collection (..))
+import Aya.Collect (Collection (..), mentionsKeywords)
 import Aya.Config (Config (..), frontBoard)
 import Aya.History
 import Aya.Json (fieldOptions)
@@ -28,7 +28,7 @@ import Control.Concurrent.QSem
 import Control.Exception (bracket_)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), genericParseJSON, genericToJSON, withObject, (.:))
 import Data.IORef
-import Data.List (sortOn)
+import Data.List (partition, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
@@ -44,10 +44,21 @@ import Luwu.Schema.Builders qualified as S
 -- 分区与版面
 --------------------------------------------------------------------------------
 
+{- | 交给分区的条目。外围分区收全部外围条目；主体分区收本分区地区的主体源，再加上其他地区
+主体源里标题提到本分区 @keywords@ 的条目（排在后面，提示词里单列）。
+-}
 deskItems :: Desk -> [Item] -> [Item]
-deskItems desk = filter \item -> case desk.ring of
-  Outer -> item.ring == Outer
-  Core -> item.ring == Core && item.region `elem` desk.regions
+deskItems desk items = case desk.ring of
+  Outer -> [item | item <- items, item.ring == Outer]
+  Core -> own <> borrowed
+ where
+  core = [item | item <- items, item.ring == Core]
+  own = filter (homeItem desk) core
+  borrowed = [item | item <- core, not (homeItem desk item), mentionsKeywords (fromMaybe [] desk.keywords) item.title]
+
+-- | 条目来自本分区地区的源。
+homeItem :: Desk -> Item -> Bool
+homeItem desk item = item.region `elem` desk.regions
 
 -- | 分区可以建议的版面：外围分区只建议外围版面，主体分区建议要闻版以外的其余版面。
 deskBoards :: Config -> Desk -> [Board]
@@ -203,8 +214,19 @@ deskPrompt env desk items =
     , desk.name <> "共有 " <> tshow (length items) <> " 条标题，格式为：[条目编号] 媒体 | 时间 | 标题 | 摘要（如有）"
     , ""
     ]
-      <> map headlineLine items
+      <> map headlineLine own
+      <> borrowedSection
       <> pastSection env
+ where
+  (own, borrowed) = partition (\item -> desk.ring == Outer || homeItem desk item) items
+  borrowedSection
+    | null borrowed = []
+    | otherwise =
+        [ ""
+        , "## 其他地区媒体提到" <> desk.name <> "的标题（" <> tshow (length borrowed) <> " 条）"
+        , "这些标题来自其他地区的媒体，按关键词挑出，有的只是顺带提到。只写事件主体在本分区的；本分区媒体也报道了的同一事件写成综合消息，把这里的条目一并列进 sources。以别国为主体的事件（例如别国对" <> desk.name <> "的表态）由那个地区的分区负责，不写。"
+        ]
+          <> map headlineLine borrowed
 
 -- | 前几期已经登过的稿件，附在提示词末尾。
 pastSection :: Env -> [Text]

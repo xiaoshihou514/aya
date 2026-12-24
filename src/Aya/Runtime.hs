@@ -63,7 +63,7 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Aya.Json (snakeOptions)
 import Data.Aeson (FromJSON (..), Key, ToJSON (..), Value (..), genericParseJSON, genericToJSON, withObject, (.:))
 import GHC.Generics (Generic)
-import Data.Char (isSpace, ord)
+import Data.Char (isAlphaNum, isSpace, ord)
 import Data.IORef
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -469,8 +469,10 @@ headlineLine item =
  where
   time = maybe (maybe "-" (T.pack . formatTime defaultTimeLocale "%m-%d") item.day) formatEastAsia item.published
   brief
-    | T.null item.summary || item.summary == item.title = ""
+    | T.null item.summary || squash item.summary == squash item.title = ""
     | otherwise = " | " <> T.take 90 item.summary
+  -- 摘要只是标题换了标点（谷歌新闻等转制源常见）时不重复。
+  squash = T.filter isAlphaNum
 
 --------------------------------------------------------------------------------
 -- 检查

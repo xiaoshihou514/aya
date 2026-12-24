@@ -44,6 +44,8 @@
     {"id": "kyodo", "name": "共同社", "region": "日本", "ring": "core", "lang": "ja", "kind": "rss", "url": "https://www.kyodo.co.jp/feed/"},
     {"id": "jiji", "name": "时事通信", "region": "日本", "ring": "core", "lang": "ja", "kind": "links", "url": "https://www.jiji.com/jc/list?g=news", "link": "/jc/article\\?k=20[0-9]+"},
     {"id": "kantei", "name": "首相官邸", "region": "日本", "ring": "core", "lang": "ja", "kind": "rss", "url": "https://www.kantei.go.jp/index-jnews.rdf"},
+    {"id": "okinawatimes", "name": "冲绳时报", "region": "日本", "ring": "core", "lang": "ja", "kind": "rss", "url": "https://www.okinawatimes.co.jp/list/feed/rss"},
+    {"id": "ryukyushimpo", "name": "琉球新报", "region": "日本", "ring": "core", "lang": "ja", "kind": "rss", "url": "https://news.google.com/rss/search?q=site:ryukyushimpo.jp+when:1d&hl=ja&gl=JP&ceid=JP:ja", "note": "琉球新报网站有人机验证，抓不了，此为谷歌新闻按站点检索的转制，只有标题，细读读不到正文"},
 
     {"id": "yna", "name": "韩联社", "region": "朝鲜半岛", "ring": "core", "lang": "ko", "kind": "rss", "url": "https://www.yna.co.kr/rss/news.xml"},
     {"id": "yna-nk", "name": "韩联社朝鲜", "region": "朝鲜半岛", "ring": "core", "lang": "ko", "kind": "rss", "url": "https://www.yna.co.kr/rss/northkorea.xml"},

@@ -7,7 +7,7 @@
 ## 流程
 
 1. **采集**（不经过模型）：并发抓取 `sources.json` 里的约 200 个源，包括 RSS、电子版版面、网页文章链接和央视的 JSONP 接口；只保留时间窗内的条目。外围源（东北亚、东南亚与中亚以外）的条目要先提到这些地区才保留，关键词有多个语种，写在 `aya.toml` 里。结果写进 `out/日期/collection.json`。
-2. **分区编辑按地区采写**：分区写在 `aya.toml` 的 `[[desks]]` 里，默认有中国大陆、中国港澳台、日本、朝鲜半岛、东南亚、中亚、外部视角七个，各由一个陆吾智能体负责。它读本分区的标题，必要时用 `read_article` 细读正文，按 `news_value` 判断新闻价值、按 `importance_scale` 给稿件的重要性打分、按各版的选稿标准建议版面，写成消息或简讯，用 `submit_stories` 提交。标题太多的分区会拆成几次运行。
+2. **分区编辑按地区采写**：分区写在 `aya.toml` 的 `[[desks]]` 里，默认有中国大陆、中国港澳台、日本、朝鲜半岛、东南亚、中亚、外部视角七个，各由一个陆吾智能体负责。它读本分区地区的源的标题，以及其他地区的源里标题提到本分区关键词的条目（按内容派稿，例如台湾媒体报道冲绳的稿件也交给日本分区），必要时用 `read_article` 细读正文，按 `news_value` 判断新闻价值、按 `importance_scale` 给稿件的重要性打分、按各版的选稿标准建议版面，写成消息或简讯，用 `submit_stories` 提交。标题太多的分区会拆成几次运行。
 3. **主编按版面编排**：射命丸文按 `[[boards]]` 里各版的分工、选稿标准与篇数，把稿件编进各版（默认六版：要闻、经济民生、时政外交、经济科技、安全社会、国际视野），选定全报头条和各版头条，合并不同分区写的同一事件，最后用 `publish_edition` 交版。主编可以用 `view_story` 看稿件全文，用 `search_items` 检索全部条目补充来源，用 `read_article` 核实。
 4. **生成基础信息**：程序按稿件编号和条目编号填入媒体名、原标题和链接（模型不经手链接），得到一期的基础信息 `Edition`（`src/Aya/Edition.hs`）：各版稿件、评论、深度报道与本期说明，写进 `edition.base.json`。之后的各步只读写它。
 5. **流水线**：`[pipeline] steps` 决定启用哪些步骤，默认三步全开：
@@ -192,7 +192,7 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 
 | 键 | 含义 |
 | --- | --- |
-| `llm.primary_model`、`llm.fallback_model` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:anthropic/claude-opus-5-5`（思考强度 xhigh）与 `local-proxy:gpt-5.6-luna`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
+| `llm.primary_model`、`llm.fallback_model` | 主模型与备用模型，写成“提供商:模型”。默认 `local-proxy:anthropic/claude-opus-5-6`（思考强度 xhigh）与 `local-proxy:gpt-5.6-luna`；也可以用白泽内置的提供商，例如 `google:gemini-4-hydrogen`（免费档每天只有 20 次请求，一期日报不够用） |
 | `[[llm.proxies]]` | OpenAI 兼容的反代：`id`、`base_url`（含 `/v1`）、`api_key_env`（不设置时不发送密钥）、`models`、`context_window`。`models` 的每一项可以只写编号，也可以写成 `{ id = …, reasoning = true, images = true }`，支持推理的模型按思考强度发送 `reasoning_effort`，`images = true` 的模型能收图片（视频的看图校对用它） |
 | `llm.thinking_level` | 推理模型的思考强度：`minimal`、`low`、`medium`、`high`、`xhigh` |
 | `llm.max_tokens`、`llm.timeout_ms`、`llm.max_retries` | 每次请求的输出上限、超时与重试 |
@@ -202,8 +202,8 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 | `max_turns`、`agent_timeout_minutes` | 分区编辑与主编一次运行的轮数上限与总时限 |
 | `outer_keywords` | 外围源的预筛关键词；纯拉丁字母的词按整词匹配 |
 | `news_value` | 分区编辑判断新闻价值的通用标准，逐条写 |
-| `importance_scale` | 稿件重要性（1 到 5）的打分标尺，逐条写。默认先看对人的实际影响（伤亡、受灾、生计），再看涉事国家与人物的分量；例行的会见与表态最多 3 分 |
-| `[[desks]]` | 分区：`name`、`code`（稿件编号前缀）、`regions`、`ring`（`core` 或 `outer`）、`focus`、`rules`（本分区特有的选稿规则，可省略；外部视角的三类选稿规则就写在这里） |
+| `importance_scale` | 稿件重要性（1 到 5）的打分标尺，逐条写。默认先看对人的实际影响（伤亡、受灾、生计），再看涉事国家与人物的分量；环境污染与公共卫生问题按暴露人数打分；例行的会见与表态最多 3 分 |
+| `[[desks]]` | 分区：`name`、`code`（稿件编号前缀）、`regions`、`ring`（`core` 或 `outer`）、`focus`、`rules`（本分区特有的选稿规则，可省略；外部视角的三类选稿规则就写在这里）、`keywords`（可省略：其他地区的主体源里标题提到这些词的条目也交给本分区，默认只给日本分区配了） |
 | `[[boards]]` | 版面，按版次排列，第一个是要闻版：`name`、`duty`（分工）、`criteria`（选稿标准，逐条写）、`min_stories`、`max_stories`、`outer`（只收外部视角的稿件） |
 | `[policy]` | 内容禁区：`rules`（逐条写进所有编辑的提示词，冲突时以此为准）、`exclude_keywords`（标题或摘要含这些词的条目采集时丢弃）、`exclude_domains`（检索公开信息时不采信的网站）。采集哪些源只由 `sources.json` 决定 |
 | `[history]` | 避免雷同：`lookback_days`（参考前几天）、`drop_seen_items`（去掉前几期采集过的条目）、`similarity`（疑似旧闻的字面重合度阈值） |
