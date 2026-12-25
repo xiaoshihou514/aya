@@ -23,7 +23,7 @@ import Aya.Steps.Common (articleIndex, articleText, stepEnv)
 import Aya.Typst (frontPageImage)
 import Aya.Video.Briefing (makeBriefing)
 import Aya.Video.Deep (makeDeep)
-import Aya.Video.Proof (proofImages, screenImages)
+import Aya.Video.Proof (proofImages, screenImages, vetClip)
 import Aya.Video.Shots
 import Aya.Video.Zz (Zz)
 import Aya.Video.Zz qualified as Zz
@@ -192,6 +192,7 @@ runProgram base zz directory options given edition catalog tools guide frontPage
       folder = directory </> "video" </> T.unpack program
   createDirectoryIfMissing True folder
   removePathForcibly (folder </> "screen")
+  removePathForcibly (folder </> "clips")
   screenReports <- newIORef []
   prebanned <- newIORef Set.empty
   made <-
@@ -215,7 +216,12 @@ runProgram base zz directory options given edition catalog tools guide frontPage
               modifyIORef' screenReports (<> reports)
               modifyIORef' prebanned (Set.union (Map.keysSet (Map.filter (not . fst) verdicts)))
               pure verdicts
-        studio <- newStudio zz catalog tools edition.day guide logger screener (initialAssets edition program frontPage) (initialSources edition program)
+        -- 看实拍的镜头联络表：各段片子的缩图放在各自的目录里。
+        let vetter context c = do
+              (views, reports) <- vetClip base logger zz directory (folder </> "clips" </> T.unpack c.key) context c
+              modifyIORef' screenReports (<> reports)
+              pure views
+        studio <- newStudio zz catalog tools edition.day guide logger screener vetter (initialAssets edition program frontPage) (initialSources edition program)
         m <- case program of
           "briefing" -> makeBriefing env studio edition (if frontPage then Just "frontpage" else Nothing)
           _ -> do
@@ -251,8 +257,11 @@ runProgram base zz directory options given edition catalog tools guide frontPage
           (sb, metrics) <- finalize zz logger proofed
           recordEvidence zz logger folder sb texts
           pure (sb, m.notes, m.reports <> proofReports, metrics)
-      -- 画面风格按配置写进分镜（分镜自己写了的不改），重新出片时也用配置里的风格。
-      let board = case (cfg.look, board0) of
+      -- 画面风格按配置写进分镜（分镜自己写了的不改），重新出片时也用配置里的风格：节目自己的优先。
+      let programLook = case program of
+            "briefing" -> cfg.briefing.look
+            _ -> cfg.deep.look
+          board = case (orElse programLook cfg.look, board0) of
             (Just l, Object o) | not (KeyMap.member "look" o) -> Object (KeyMap.insert "look" (String l) o)
             _ -> board0
       writeJson (folder </> "storyboard.json") board
@@ -261,7 +270,16 @@ runProgram base zz directory options given edition catalog tools guide frontPage
       if options.noRender
         then pure Outcome{program, rendered = False, summary = KeyMap.insert "storyboard" (toJSON (folder </> "storyboard.json")) planned, reports}
         else do
-          outcome <- withMVar renderLock \_ -> renderProgram base zz directory folder options logger program board
+          outcome <- withMVar renderLock \_ -> do
+            first <- renderProgram base zz directory folder options logger program board
+            -- 片尾说明放不下（真真另加的署名多了）：去掉本报写的几条说明再出一次，只重编片尾一段。
+            case (first, outroNotes board) of
+              ((False, record), ours@(_ : _)) | outroTruncated record -> do
+                warn logger ("片尾说明放不下，去掉本报写的 " <> tshow (length ours) <> " 条再出片")
+                let trimmed = withoutOutroNotes board
+                writeJson (folder </> "storyboard.json") trimmed
+                renderProgram base zz directory folder options logger program trimmed
+              _ -> pure first
           pure Outcome{program, rendered = fst outcome, summary = snd outcome <> planned, reports}
  where
   label = \case
@@ -335,6 +353,31 @@ reportQuality logger label v = do
 -- | 质量提示按代码计数。
 hintCounts :: Value -> Value
 hintCounts v = toJSON (Map.fromListWith (+) [(h.code, 1 :: Int) | h <- hintsOf v])
+
+-- | 片尾画面里本报写的说明（@notes@）。
+outroNotes :: Value -> [Value]
+outroNotes = \case
+  Object o | Just (Array scenes) <- KeyMap.lookup "scenes" o ->
+    [n | Object sc <- toList scenes, KeyMap.lookup "template" sc == Just (String "outro"), Just (Object d) <- [KeyMap.lookup "data" sc], Just (Array ns) <- [KeyMap.lookup "notes" d], n <- toList ns]
+  _ -> []
+
+withoutOutroNotes :: Value -> Value
+withoutOutroNotes = \case
+  Object o | Just (Array scenes) <- KeyMap.lookup "scenes" o -> Object (KeyMap.insert "scenes" (Array (fmap strip scenes)) o)
+  v -> v
+ where
+  strip = \case
+    Object sc
+      | KeyMap.lookup "template" sc == Just (String "outro")
+      , Just (Object d) <- KeyMap.lookup "data" sc ->
+          Object (KeyMap.insert "data" (Object (KeyMap.delete "notes" d)) sc)
+    v -> v
+
+-- | 出片失败只是因为片尾的文字放不下。
+outroTruncated :: Object -> Bool
+outroTruncated record = case [t | Just (Array ps) <- [KeyMap.lookup "problems" record], String t <- toList ps] of
+  [] -> False
+  ps -> all (\p -> "outro" `T.isInfixOf` p && "截断" `T.isInfixOf` p) ps
 
 -- | 出片并取回。返回是否出片与记录。
 renderProgram :: Env -> Zz -> FilePath -> FilePath -> VideoOptions -> Log -> Text -> Value -> IO (Bool, Object)

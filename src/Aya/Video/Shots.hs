@@ -38,6 +38,14 @@ module Aya.Video.Shots (
   -- * 工作台
   Studio (..),
   newStudio,
+  Clip (..),
+  ClipShot (..),
+  ShotView (..),
+  usableShots,
+  clipLine,
+  fillCuts,
+  sourceCardProblems,
+  citeOriginals,
   screened,
   commonsPhotos,
   addAsset,
@@ -69,6 +77,7 @@ module Aya.Video.Shots (
   findImagesTool,
   makeChartTool,
   previewTool,
+  locateTool,
 
   -- * 辅助
   pacingLimit,
@@ -98,7 +107,7 @@ import Data.Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.Types (parseMaybe)
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Char (isDigit)
+import Data.Char (isDigit, isSpace)
 import Data.Foldable (toList)
 import Data.IORef
 import Control.Monad (forM)
@@ -402,7 +411,7 @@ shotSchema templates voices withRefs =
   S.obj
     [ ("template", S.Required (S.enumOf (map String templates) (note "画面模板名，字段见系统提示里的模板目录")))
     , ("data", S.Required (S.obj [] S.defaultObjectOptions{S.objAnnotations = note "模板数据：按模板目录写字段；素材字段写素材编号", S.open = Just True}))
-    , ("motion", S.Optional (S.enumOf (map String ["none", "push-in", "pull-out", "pan-left", "pan-right"]) (note "运镜，一般不写，用模板的默认值")))
+    , ("motion", S.Optional (S.enumOf (map String ["none", "push-in", "pull-out", "pan-left", "pan-right", "parallax"]) (note "运镜，一般不写，用模板的默认值；story 的横幅照片有前景与背景层次时可写 parallax（景深视差），人像特写不用")))
     , ("lines", S.Required (S.arr lineSchema S.defaultArrOptions{S.arrAnnotations = note "这个画面的配音，按先后", S.minItems = Just 1}))
     ]
     S.defaultObjectOptions
@@ -442,15 +451,146 @@ data Studio = Studio
   -- ^ 撰稿之前的看图预审：素材登记与候选配图的编号，返回每张看成了的图能不能播、图里是什么。
   , banned :: IORef (Set.Set Text)
   -- ^ 预审判为不能播的图：撰稿再找图时也不列出。
+  , vet :: Text -> Clip -> IO (Maybe (Map.Map Int ShotView))
+  -- ^ 看实拍的镜头联络表：稿件或部分的说明、片段，返回每个镜头的判断；没有能看图的模型时为空。
+  , clips :: IORef (Map.Map Text Clip)
+  -- ^ 取到并看过的实拍片段（素材编号形如 vid-1）。
   }
 
-newStudio :: Zz -> Text -> Map.Map Text (Text, Value) -> Day -> Text -> Log -> (Map.Map Text Value -> [Text] -> IO (Map.Map Text (Bool, Text))) -> Map.Map Text Value -> Map.Map Text Text -> IO Studio
-newStudio zz catalog tools day guide logger screen assets0 sources0 = do
+newStudio :: Zz -> Text -> Map.Map Text (Text, Value) -> Day -> Text -> Log -> (Map.Map Text Value -> [Text] -> IO (Map.Map Text (Bool, Text))) -> (Text -> Clip -> IO (Maybe (Map.Map Int ShotView))) -> Map.Map Text Value -> Map.Map Text Text -> IO Studio
+newStudio zz catalog tools day guide logger screen vet assets0 sources0 = do
   assets <- newIORef assets0
   sources <- newIORef sources0
   counter <- newIORef 0
   banned <- newIORef Set.empty
-  pure Studio{zz, catalog, tools, assets, sources, day, counter, guide, logger, screen, banned}
+  clips <- newIORef Map.empty
+  pure Studio{zz, catalog, tools, assets, sources, day, counter, guide, logger, screen, banned, vet, clips}
+
+{- | 看图的模型对实拍里一个镜头的判断：类型（@scene@ 现场、@interview@ 人物采访，其余的不能用：
+@studio@ 演播室、@reporter@ 记者出镜、@graphics@ 图表包装、@reject@ 不合出版规范、@unrelated@ 与稿件无关）
+与画面里是什么。
+-}
+data ShotView = ShotView
+  { kind :: Text
+  , description :: Text
+  }
+  deriving stock (Show)
+
+-- | 镜头表里的一个镜头（@zz fetch-video@ 的 @shots@），看过联络表以后带上判断。
+data ClipShot = ClipShot
+  { n :: Int
+  , start :: Double
+  , end :: Double
+  , flags :: [Text]
+  , view :: Maybe ShotView
+  }
+  deriving stock (Show)
+
+-- | 一段取到的实拍：素材编号、说明、尺寸与镜头表。@sheets@ 是远程的镜头联络表。
+data Clip = Clip
+  { key :: Text
+  , title :: Text
+  , credit :: Text
+  , date :: Text
+  , width :: Int
+  , height :: Int
+  , duration :: Double
+  , shots :: [ClipShot]
+  , sheets :: [Text]
+  }
+  deriving stock (Show)
+
+-- | 能用的镜头：看过、是现场或人物采访、不太短。
+usableShots :: Clip -> [ClipShot]
+usableShots c = [s | s <- c.shots, Just v <- [s.view], v.kind `elem` ["scene", "interview"], s.end - s.start >= 1.2]
+
+-- | 给撰稿看的一段说明：编号、来源、尺寸，以及每个能用的镜头（编号、起止、类型、画面里是什么）。
+clipLine :: Clip -> Text
+clipLine c =
+  c.key <> "：" <> c.credit <> (if T.null c.date then "" else "，" <> c.date) <> "，" <> tshow c.width <> "×" <> tshow c.height
+    <> (if c.height < 720 then "（低清，只能用 tv 小电视）" else "")
+    <> (if T.null c.title then "" else "，“" <> clip 40 c.title <> "”")
+    <> "。能用的镜头："
+    <> T.intercalate "；" [tshow s.n <> "（" <> secs s.start <> "～" <> secs s.end <> " 秒，" <> kindName v.kind <> "：" <> clip 40 v.description <> flagged s <> "）" | s <- take 14 (usableShots c), Just v <- [s.view]]
+ where
+  secs x = tshow (fromIntegral (round (x * 10) :: Int) / (10 :: Double))
+  kindName = \case
+    "interview" -> "采访"
+    _ -> "现场"
+  flagged s = if null s.flags then "" else "，" <> T.intercalate "、" s.flags
+
+{- | 检查并补全实拍画面（@footage@、@tv@）的镜头：素材必须是 @allowed@ 里的片段、镜头必须是看过判为能用的，
+@type@ 按看图的判断填（撰稿不用写）；低清片段只能放进 @tv@。返回改过的画面数据与问题。
+-}
+fillCuts :: Map.Map Text Clip -> Set.Set Text -> Text -> Value -> (Value, [Text])
+fillCuts known allowed template payload
+  | template `notElem` footageTemplates = (payload, [])
+  | otherwise = case payload of
+      Object o | Just (Array cuts) <- KeyMap.lookup "cuts" o ->
+        let results = map fix (toList cuts)
+         in (Object (KeyMap.insert "cuts" (Array (V.fromList (map fst results))) o), concatMap snd results)
+      _ -> (payload, [template <> " 画面要写 cuts（镜头列表）"])
+ where
+  fix = \case
+    Object c ->
+      let clipKey = case KeyMap.lookup "clip" c of
+            Just (String t) -> t
+            _ -> ""
+          shotNo = case KeyMap.lookup "shot" c of
+            Just (Number x) -> round x :: Int
+            _ -> 0
+       in case Map.lookup clipKey known of
+            Nothing -> (Object c, ["没有实拍素材“" <> clipKey <> "”：clip 写可用实拍里列出的编号"])
+            Just found
+              | Set.notMember clipKey allowed -> (Object c, ["实拍 " <> clipKey <> " 不是给这条稿件（这一部分）的，换用列给你的实拍"])
+              | template == "footage" && found.height < 720 -> (Object c, ["实拍 " <> clipKey <> " 只有 " <> tshow found.height <> " 像素高，只能用 tv（小电视），不能用 footage"])
+              | otherwise -> case [s | s <- usableShots found, s.n == shotNo] of
+                  s : _ | Just v <- s.view -> (Object (KeyMap.insert "type" (String v.kind) c), [])
+                  _ -> (Object c, ["实拍 " <> clipKey <> " 的镜头 " <> tshow shotNo <> " 不能用（不在能用的镜头里：演播室、记者出镜、图表包装、与稿件无关或太短），只选列出的镜头"])
+    other -> (other, ["cuts 的每一项是 {clip, shot}"])
+
+{- | 原文卡的出处：把摘录了的原文（@(出处编号, 原文)@ 里含有某一段的）补进这个画面每句配音的出处，
+真真核对原文片段时只查画面各句写了的出处。
+-}
+citeOriginals :: [(Text, Text)] -> Scene -> Scene
+citeOriginals originals s
+  | s.template /= "source-card" || null cited = s
+  | otherwise = s{sentences = [l{refs = nub (l.refs <> cited)} | l <- s.sentences]}
+ where
+  cited = [k | (k, t) <- originals, let h = squashText t, any (\p -> let q = squashText p in not (T.null q) && q `T.isInfixOf` h) (cardParagraphs s)]
+
+cardParagraphs :: Scene -> [Text]
+cardParagraphs s = case s.payload of
+  Object o | Just (Array ps) <- KeyMap.lookup "paragraphs" o -> [t | String t <- toList ps]
+  _ -> []
+
+-- | 去掉空白、全角字母数字按半角算，用来逐字比对原文。
+squashText :: Text -> Text
+squashText = T.map halfWidth . T.filter (not . isSpace)
+ where
+  halfWidth c
+    | c >= '\xFF01' && c <= '\xFF5E' = toEnum (fromEnum c - 0xFEE0)
+    | c == '\x3000' = ' '
+    | otherwise = c
+
+{- | 原文卡（@source-card@）的原文必须逐字摘自原文：每一段（去掉空白、全角字母数字按半角算）都要出现在
+@texts@ 里某一份原文中。不是原文卡的画面不查。
+-}
+sourceCardProblems :: [Text] -> Scene -> [Text]
+sourceCardProblems texts s
+  | s.template /= "source-card" = []
+  | null texts = ["镜头“" <> s.sceneId <> "”：这里没有可以摘录的原文，不能用 source-card"]
+  | otherwise =
+      [ "镜头“" <> s.sceneId <> "”：原文卡的段落“" <> clip 30 p <> "”在原文里找不到，必须逐字摘录（不翻译、不改写、不拼接）"
+      | p <- paragraphs
+      , let k = squash p
+      , not (T.null k)
+      , not (any (k `T.isInfixOf`) haystacks)
+      ]
+ where
+  haystacks = map squashText texts
+  paragraphs = cardParagraphs s
+  squash = squashText
 
 {- | 把候选配图交给看图预审：返回筛图的函数，不能播的去掉，能播的说明后面写上图里是什么。
 看不成的图原样留着（出片前的看图校对还会再看）。
@@ -526,11 +666,15 @@ hintsOf v =
 连着一分钟的文字卡不行。
 -}
 returnedHints :: [Text]
-returnedHints = ["figure-is-date", "timeline-short", "voices-single", "anchor-empty", "anchor-repeat", "lower-third-label", "image-repeat-60s", "static-card"]
+returnedHints = ["figure-is-date", "timeline-short", "voices-single", "anchor-empty", "anchor-repeat", "lower-third-label", "image-repeat-60s", "static-card", "footage-first", "footage-caption", "footage-held"]
 
 -- | 非文字画面的模板（与真真的节奏指标相同）。
 visualTemplates :: [Text]
-visualTemplates = ["story", "teasers", "front-page", "map", "chart", "diagram"]
+visualTemplates = ["story", "teasers", "front-page", "map", "chart", "diagram", "footage", "tv", "montage", "collage", "satellite", "source-card", "keyword"]
+
+-- | 会动的真实画面：实拍、照片连切、剪报拼贴，以及照片画面（真真按运镜另算景深视差与细节推近）。
+footageTemplates :: [Text]
+footageTemplates = ["footage", "tv"]
 
 visualScene :: Scene -> Bool
 visualScene s = s.template `elem` visualTemplates
@@ -650,6 +794,12 @@ targetLines metrics =
     "static_share" -> "静止画面占比"
     "image_repeats" -> "60 秒内重复用图"
     "hard_cuts" -> "硬切"
+    "live_share" -> "会动的真实画面占比"
+    "footage_share" -> "实拍占比"
+    "text_share" -> "纯文字画面占比"
+    "families" -> "画面族数"
+    "footage_unlabelled" -> "没有署名的实拍镜头"
+    "caption_seconds" -> "露出外文字幕的秒数"
     other -> other
   shown x = if x == fromIntegral (round x :: Int) then tshow (round x :: Int) else tshow (fromIntegral (round (x * 100) :: Int) / (100 :: Double))
 
@@ -997,6 +1147,22 @@ makeChartTool studio budget =
   (description, parameters) = zzTool studio "make_chart"
 
 -- | 预览一个画面，只报告文字是否放得下（反代未必转发图片）。
+-- | 查地名库（卫星影像与地图的地名要查得到）：查不到时列出相近的地名。
+locateTool :: Studio -> LT.SomeTool
+locateTool studio =
+  compiled $
+    L.agentTool "locate" description (L.jsonParams parameters) \_ (params :: Value) _ _ -> do
+      reply <- Zz.call studio.zz "locate" params
+      pure case reply of
+        Left why -> LT.errorToolResult ("没有查成：" <> why)
+        Right v
+          | Zz.isOk v -> textResult ("查得到：" <> fromMaybe "" (Zz.textField "name" v) <> "（" <> fromMaybe "" (Zz.textField "country" v) <> "）")
+          | otherwise -> textResult ("查不到。" <> case listOf "suggestions" v of
+              [] -> "换用附近的城市、省会或首都。"
+              xs -> "相近的有：" <> T.intercalate "、" xs <> "。")
+ where
+  (description, parameters) = zzTool studio "locate"
+
 previewTool :: Studio -> IORef Int -> LT.SomeTool
 previewTool studio budget =
   compiled $

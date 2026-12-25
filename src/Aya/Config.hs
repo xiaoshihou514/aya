@@ -260,7 +260,7 @@ data VideoConfig = VideoConfig
   , speechCommand :: [Text]
   -- ^ @command@ 后端的启动命令（参数列表）；@$ZZ_ROOT@ 是远程的真真仓库。
   , look :: Maybe Text
-  -- ^ 画面风格：@flat@（平面）或 @diorama@（纸模沙盘）；不写时用真真的默认。
+  -- ^ 两个节目共用的画面风格（见 'lookNames'）；节目自己写了的优先，都不写时用真真的默认。
   , model :: Maybe Text
   , thinkingLevel :: Maybe Text
   , briefing :: BriefingConfig
@@ -284,6 +284,10 @@ data BriefingConfig = BriefingConfig
   -- ^ 要闻撰稿最多从原文网页找几次图。
   , commonsImages :: Int
   -- ^ 原文网页的图不够时，按编导写的检索词从维基共享资源取几张资料照片（0 不用）。
+  , footageClips :: Int
+  -- ^ 每条稿件最多取几段实拍（原文网页的视频、央视分条视频；0 不用）。
+  , look :: Maybe Text
+  -- ^ 这个节目的画面风格（见 'lookNames'），简报一般用 @brief@。
   , model :: Maybe Text
   , thinkingLevel :: Maybe Text
   , maxTurns :: Int
@@ -312,6 +316,10 @@ data DeepConfig = DeepConfig
   -- ^ 每部分最多找几次图、做几张图表、预览几次画面。
   , commonsImages :: Int
   -- ^ 每个检索词从维基共享资源取几张照片（0 不用）。
+  , footageClips :: Int
+  -- ^ 全片最多取几段实拍（从材料的原文网页找；0 不用）。
+  , look :: Maybe Text
+  -- ^ 这个节目的画面风格（见 'lookNames'），深度报告一般用 @documentary@。
   , factCheck :: Bool
   -- ^ 是否逐句核查。
   , model :: Maybe Text
@@ -323,6 +331,12 @@ data DeepConfig = DeepConfig
 
 instance FromJSON DeepConfig where
   parseJSON = genericParseJSON configOptions
+
+{- | 真真的画面风格：@flat@ 平面、@diorama@ 纸模沙盘，以及三套配方 @brief@（晨报明快）、
+@documentary@（夜读纪录）、@editorial@（社论杂志）。
+-}
+lookNames :: [Text]
+lookNames = ["flat", "diorama", "brief", "documentary", "editorial"]
 
 knownSteps :: [Text]
 knownSteps = ["feature", "ideology", "copyedit"]
@@ -342,7 +356,8 @@ loadConfig path = do
     unknownPrograms -> fail ("未知的视频节目：" <> T.unpack (T.intercalate "、" unknownPrograms) <> "；可用的有 briefing、deep")
   unless (config.video.speechBackend `elem` ["local", "command"]) (fail "[video] speech_backend 只能是 local 或 command")
   when (config.video.speechBackend == "command" && null config.video.speechCommand) (fail "[video] speech_backend 为 command 时要写 speech_command")
-  forM_ config.video.look \l -> unless (l `elem` ["flat", "diorama"]) (fail "[video] look 只能是 flat（平面）或 diorama（纸模沙盘）")
+  forM_ [config.video.look, config.video.briefing.look, config.video.deep.look] \l -> forM_ l \name ->
+    unless (name `elem` lookNames) (fail ("[video] 的 look 只能是 " <> T.unpack (T.intercalate "、" lookNames)))
   pure config
 
 loadSources :: FilePath -> IO [Source]

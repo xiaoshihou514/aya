@@ -411,7 +411,8 @@ style_file = "prompts/播音稿规范.md"
 # 例如到实验室的 GPU 机器：["$ZZ_ROOT/examples/speech-ssh.sh", "<主机>"]（主机写 ~/.ssh/config 里的别名）
 speech_backend = "local"
 speech_command = []
-look = "diorama"                     # 画面风格：flat（平面）或 diorama（纸模沙盘：等轴测的纸板物件、立柱图表，入场是长出与落下）
+# look = "brief"                     # 两个节目共用的画面风格（节目自己写了的优先）：flat 平面、diorama 纸模沙盘，
+                                     # 或三套配方 brief（晨报明快）、documentary（夜读纪录）、editorial（社论杂志）
 
 [video.briefing]
 program = "晨间简报"
@@ -420,6 +421,8 @@ tolerance = 0.1
 max_scene_seconds = 11               # 一个画面（一步）的配音不超过这么多秒；文字卡一步超过 12 秒算静止画面
 image_budget = 3                     # 要闻撰稿最多从原文网页另找几次图（各条稿件的原文网页程序先找过一遍）
 commons_images = 2                   # 原文网页的图不够两张时，按编导写的检索词从维基共享资源补几张资料照片（0 不用）
+footage_clips = 2                    # 每条稿件最多取几段实拍：原文网页自己的视频、按中文标题匹配的央视《新闻联播》分条视频（0 不用）
+look = "brief"                       # 晨报明快：暖白纸底、白底字幕条
 max_turns = 12
 timeout_minutes = 15
 
@@ -436,6 +439,8 @@ image_budget = 2                     # 材料网页的图程序先找过一遍�
 chart_budget = 2
 preview_budget = 3
 commons_images = 3                   # 每个检索词从维基共享资源取几张照片（0 不用；地图、旗帜不取）
+footage_clips = 4                    # 全片最多取几段实拍（从材料的原文网页找，每份材料最多一段；0 不用）
+look = "documentary"                 # 夜读纪录：深一些的纸、黑底字幕条、胶片颗粒与暗角
 fact_check = true
 max_turns = 16
 timeout_minutes = 20

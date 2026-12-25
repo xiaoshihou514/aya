@@ -17,15 +17,19 @@ import Aya.Log (say, warn)
 import Aya.Runtime
 import Aya.Steps.Common (articleIndex, articleText, viewArticleTool)
 import Aya.Types (Board (..))
+import Aya.Article (storedText)
+import Aya.Video.Footage (Want (..), gatherClips)
 import Aya.Video.Shots
 import Control.Concurrent.Async (concurrently, forConcurrently, wait, withAsync)
 import Data.Aeson
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Char (isDigit)
+import Control.Monad (forM)
 import Data.IORef
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Set qualified as Set
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -322,6 +326,14 @@ defaultRundown config edition _ =
 -- 撰稿
 --------------------------------------------------------------------------------
 
+-- | 简报撰稿能用的模板。
+briefTemplates :: [Text]
+briefTemplates = ["footage", "tv", "story", "montage", "source-card", "keyword", "figures", "quote", "anchor"]
+
+-- | 会动的真实画面或照片：有配图或实拍的稿件至少要有一个。
+pictureTemplates :: [Text]
+pictureTemplates = ["story", "footage", "tv", "montage"]
+
 -- | 一批：名称与其中的几段。
 -- | 一批：名称、这一批第一条在本段里排第几（从 0 数）、各段。
 data Batch = Batch Text Int [Segment]
@@ -399,27 +411,74 @@ runBatch env studio edition theme teaserIds reserveSet batch@(Batch label _ segm
   let cfg = env.config.video.briefing
       storyIds = [p.articleId | Segment _ _ es <- segments, Story p <- es]
       queries = Map.fromList [(p.articleId, T.strip p.imageQuery) | Segment _ _ es <- segments, Story p <- es]
-  gallery0 <- gatherImages env studio edition queries storyIds
+  (gallery0, footage) <- concurrently (gatherImages env studio edition queries storyIds) (gatherFootage env studio edition storyIds)
+  originals <- gatherOriginals env studio edition storyIds
   -- 撰稿之前先看图：不能播的不给撰稿，能播的写上图里是什么。
   keep <- screened studio (nub [k | ps <- Map.elems gallery0, (k, _) <- ps])
   let gallery = Map.map (mapMaybe keep) gallery0
-  say studio.logger ("简报·" <> label <> "：找图 " <> tshow (length storyIds) <> " 条稿件，有图的 " <> tshow (Map.size (Map.filter (not . null) gallery)) <> " 条，共 " <> tshow (sum (map length (Map.elems gallery))) <> " 张")
+      shelf = Shelf{gallery, footage, originals}
+  say studio.logger ("简报·" <> label <> "：找图 " <> tshow (length storyIds) <> " 条稿件，有图的 " <> tshow (Map.size (Map.filter (not . null) gallery)) <> " 条，共 " <> tshow (sum (map length (Map.elems gallery))) <> " 张；有实拍的 " <> tshow (Map.size (Map.filter (not . null) footage)) <> " 条，有原文可摘的 " <> tshow (Map.size (Map.filter (not . null) originals)) <> " 条")
   imageBudget <- newIORef (if "要闻" `T.isPrefixOf` label then cfg.imageBudget else 0)
   let attempt model = do
         slot <- newIORef Nothing
         let tools =
               [viewArticleTool edition, checkSpeechTool studio "anchor"]
                 <> [findImagesTool studio imageBudget | "要闻" `T.isPrefixOf` label]
-                <> [compiled (segmentTool env studio gallery teaserIds reserveSet batch slot)]
-        runAgent env Limits{turns = cfg.maxTurns, minutes = cfg.timeoutMinutes} ("简报·" <> label) model (writerSystem env studio) tools (writerPrompt edition theme gallery teaserIds reserveSet batch) "你还没有调用 submit_segment。请现在按要求写好这一批，调用 submit_segment 交稿。" slot
+                <> [compiled (segmentTool env studio shelf teaserIds reserveSet batch slot)]
+        runAgent env Limits{turns = cfg.maxTurns, minutes = cfg.timeoutMinutes} ("简报·" <> label) model (writerSystem env studio) tools (writerPrompt edition theme shelf teaserIds reserveSet batch) "你还没有调用 submit_segment。请现在按要求写好这一批，调用 submit_segment 交稿。" slot
   (run, problems) <- withFallback env ("简报·" <> label) attempt (const [])
   written <- case run.value of
     Just w -> pure w
-    Nothing -> pure (leadFallback edition gallery teaserIds reserveSet segments)
+    Nothing -> pure (leadFallback edition shelf.gallery teaserIds reserveSet segments)
   let summary = case run.value of
         Just _ -> "简报撰稿（" <> label <> "）：" <> tshow (sum [length w.stories + length w.briefItems | w <- written]) <> " 条，" <> run.modelName <> "。"
         Nothing -> "简报撰稿（" <> label <> "）：未能交稿，改为导语直读。"
   pure (written, [stepReport ("video.briefing." <> label) summary run problems Null])
+
+-- | 一批稿件可用的素材：配图、实拍与可以摘录的原文（出处编号、媒体名、原文）。
+data Shelf = Shelf
+  { gallery :: Map.Map Text [(Text, Text)]
+  , footage :: Map.Map Text [Clip]
+  , originals :: Map.Map Text [(Text, Text, Text)]
+  }
+
+{- | 给要写成镜头的稿件找实拍：原文网页自己的视频，另按本报标题与中文原文的标题匹配央视《新闻联播》的分条视频。
+-}
+gatherFootage :: Env -> Studio -> Edition -> [Text] -> IO (Map.Map Text [Clip])
+gatherFootage env studio edition ids =
+  Map.fromList <$> forConcurrently ids \i -> case Map.lookup i index of
+    Nothing -> pure (i, [])
+    Just (_, a) -> do
+      clips <-
+        gatherClips
+          studio
+          Want
+            { label = i
+            , pages = [(c.url, c.media) | c <- a.sources]
+            , titles = nub (a.headline : [c.title | c <- take 3 a.sources, chinese c.title, T.length c.title <= 60])
+            , context = a.headline <> "。" <> clip 200 a.lead
+            , limit = env.config.video.briefing.footageClips
+            }
+      pure (i, clips)
+ where
+  index = articleIndex edition
+  -- 央视的分条视频只按中文标题匹配。
+  chinese t = T.length (T.filter (\c -> c >= '\x4E00' && c <= '\x9FFF') t) * 2 >= T.length t
+
+{- | 可以用原文卡摘录的原文：稿件的前两个原文网页里，出报纸时细读过、存在研究目录里的全文。
+登记成出处（编号形如 A05-o1），返回稿件编号到（编号，媒体名，原文）。
+-}
+gatherOriginals :: Env -> Studio -> Edition -> [Text] -> IO (Map.Map Text [(Text, Text, Text)])
+gatherOriginals env studio edition ids = do
+  found <- forM ids \i -> case (Map.lookup i index, env.researchDir) of
+    (Just (_, a), Just dir) -> do
+      texts <- forM (zip [1 :: Int ..] (take 2 a.sources)) \(k, c) -> fmap (\t -> (i <> "-o" <> tshow k, c.media, t)) <$> storedText dir c.url
+      pure (i, [x | Just x@(_, _, t) <- texts, T.length t >= 200])
+    _ -> pure (i, [])
+  addSources studio (Map.fromList [(k, t) | (_, xs) <- found, (k, _, t) <- xs])
+  pure (Map.fromList found)
+ where
+  index = articleIndex edition
 
 {- | 给要写成镜头的稿件找图（E2）：依次从前两个原文网页找，找到两张大图为止。找到大图时不再给本报的
 配图（多半就是同一个网页的同一张图，只是小一些）；找不到时本报的配图放在前面。
@@ -477,20 +536,23 @@ writerSystem env studio =
     , "4. 镜头：每条 1 到 3 个，60 秒以上的稿件 3 到 6 个（一步只有十来秒，长稿件要多分几步、多几个镜头）。电视靠画面说话：稿件下面列着可用配图的，第一个镜头必须是 story 照片画面——title 是屏幕标题（不超过 14 字，写这条新闻的要点，不要写段名），place 写地点（取电头里的城市），image 写配图编号；分 2 到 3 步时每步换一张不同的图（第 2、3 步的图写进 images，句子写 step）。同一条稿件的图不够时，后面的镜头改用 figures、quote 或 anchor，不要把同一张图再用一次。标着“小图”的尽量不用。连续的文字画面（数字卡、主持卡、引语都算，跨稿件也算）不超过 45 秒：长稿件把照片镜头放在中间，或在中间加一张图表。各版要点的最后一条稿件以照片画面收尾（后面接着快讯列表）。"
     , "   关键数字可以加 figures 数字卡：value 只写数量（金额、比例、人数、次数等，连同单位），不写日期、年份，也不写不含数字的文字；evidence 从稿件里逐字摘出含这个数字的一段。分量重的直接引语可以用 quote 引语卡（evidence 同样逐字摘自稿件，读引语的那一句 voice 写 quote）。没有配图的稿件用 anchor 文字卡（section 写本段名，text 写这条新闻的要点），配合 figures、quote。"
     , "5. 画面节奏：一个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字；超过时把 story 分成 2 到 3 步，或者拆成几个镜头。文字卡（anchor、figures、quote）的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次（提要的缩略图也算一次），60 秒内不能重复。"
+    , "   实拍：稿件下面列着“可用实拍”的，第一个镜头用 footage（全屏实拍）：cuts 列 1 到 4 个镜头，每个写 clip（片段编号）与 shot（镜头编号），只选列出的镜头，全景、中景、近景依次接，每个镜头放 2.5 到 5 秒（看列出的起止时间，镜头不够长就多接一个）；一步一个镜头，配音按步分开（句子写 step）。标着“低清”的片段只能用 tv（小电视）。footage 的 title 是屏幕标题（不超过 14 字），figure 可以叠一个关键数字。照片多的稿件可以用 montage（同一事件 3 到 4 张照片快速连切）。story 的横幅照片有前景、背景层次时可以写 motion: parallax（景深视差），人像特写不用。"
+    , "   原文卡：稿件下面列着“可以用 source-card 逐字摘录的原文”的，原话或关键数字本身有分量时可以用 source-card（一批最多一张，不是每条都要用）：paragraphs 从原文里逐字摘一两段（不翻译、不改写，合计不超过 200 字或 120 个词），highlight 是其中要划出的那一句（逐字），title 照抄原文标题（超过 60 字的只抄前半句），media 写媒体名，lang 写原文语言（ja、ko、en、zh……），points 写一到三条中文要点（逐条出现，配音分步对应）。没有列出原文的稿件不能用。"
+    , "   过渡句可以用 keyword（关键词叠在前一个画面上，停 2 到 4 秒，配一句短配音），只能紧接在 story、footage、montage 后面，代替主持卡。"
     , "6. 进提要的稿件另写一句 teaser（不超过 30 字）。"
     , "7. 字幕与画面上不写链接；称谓与措辞按写作规范，例如“中国台湾”“中国香港”“朝鲜”。"
     , "8. 拿不准的句子先用 check_speech 查。最后调用一次 submit_segment 交稿；没有通过检查时按问题清单逐条改正后重交。"
     , ""
     , "画面模板目录（data 的字段以它为准）："
-    , catalogFor studio.catalog ["story", "figures", "quote", "anchor", "brief-list"]
+    , catalogFor studio.catalog (briefTemplates <> ["brief-list"])
     ]
       <> policyLines env.config
       <> ["", studio.guide, "", env.style]
  where
   cfg = env.config.video.briefing
 
-writerPrompt :: Edition -> Text -> Map.Map Text [(Text, Text)] -> [Text] -> Map.Map Text () -> Batch -> Text
-writerPrompt edition theme gallery teaserIds reserveSet (Batch label offset segments) =
+writerPrompt :: Edition -> Text -> Shelf -> [Text] -> Map.Map Text () -> Batch -> Text
+writerPrompt edition theme shelf teaserIds reserveSet (Batch label offset segments) =
   T.unlines $
     [ "今天是 " <> editionDate edition.day <> "。今日主线：" <> theme
     , "这一批是“" <> label <> "”，各段与稿件如下。"
@@ -500,6 +562,7 @@ writerPrompt edition theme gallery teaserIds reserveSet (Batch label offset segm
       <> [ "交稿时：" <> T.intercalate "；" (map instructions segments) <> "。" ]
  where
   index = articleIndex edition
+  gallery = shelf.gallery
   segmentText (Segment _ name entries) =
     ["## " <> name <> "（" <> tshow (length entries) <> " 条）", ""]
       <> concat (zipWith (entryText name) [offset + 1 ..] entries)
@@ -516,22 +579,52 @@ writerPrompt edition theme gallery teaserIds reserveSet (Batch label offset segm
             , case (entry, Map.findWithDefault [] p.articleId gallery) of
                 (Brief _, _) -> "快讯，不配图"
                 (Story _, []) -> "没有配图" <> (if null a.sources then "" else "；来源网页：" <> T.intercalate "、" (map (.url) (take 2 a.sources)))
-                (Story _, pictures) -> T.intercalate "\n" ("可用配图（第一个镜头用 story）：" : ["- " <> line | (_, line) <- pictures])
+                (Story _, pictures) -> T.intercalate "\n" ("可用配图：" : ["- " <> line | (_, line) <- pictures])
+            , case (entry, Map.findWithDefault [] p.articleId shelf.footage) of
+                (Story _, clips@(_ : _)) -> T.intercalate "\n" ("可用实拍（第一个镜头用 footage，低清的用 tv；cuts 写 clip 与 shot）：" : ["- " <> clipLine c | c <- clips])
+                _ -> ""
+            , case (entry, Map.findWithDefault [] p.articleId shelf.originals) of
+                (Story _, texts@(_ : _)) -> T.intercalate "\n" ("可以用 source-card 逐字摘录的原文（只能从这里摘）：" : concat [["[" <> key <> "] " <> media, clip 1200 t] | (key, media, t) <- texts])
+                _ -> ""
             , articleText board a
             ]
   instructions (Segment _ name entries) = case entries of
     Brief _ : _ -> "“" <> name <> "”段的稿件写进 briefs（text 是快讯列表上的一句标题，不超过 24 字；place 写地点，不超过 6 字；lines 是配音，一两句）"
     _ -> "“" <> name <> "”段的稿件写进 stories（每条写 shots，进提要的写 teaser）"
 
-segmentTool :: Env -> Studio -> Map.Map Text [(Text, Text)] -> [Text] -> Map.Map Text () -> Batch -> IORef (Maybe [Written]) -> LT.AgentTool Submission
-segmentTool env studio gallery teaserIds reserveSet (Batch _ _ segments) slot =
+segmentTool :: Env -> Studio -> Shelf -> [Text] -> Map.Map Text () -> Batch -> IORef (Maybe [Written]) -> LT.AgentTool Submission
+segmentTool env studio shelf teaserIds reserveSet (Batch _ _ segments) slot =
   L.agentTool
     "submit_segment"
     "提交这一批的播音稿与镜头。没有通过检查时会返回问题清单，改正后重新提交。"
     (L.jsonParams schema)
-    \_ submission _ _ -> do
-      let written = [toWritten submission seg | seg <- segments]
-          structural = structureProblems submission
+    \_ submission0 _ _ -> do
+      known <- readIORef studio.clips
+      texts <- readIORef studio.sources
+      -- 实拍画面的镜头：只能用列给这条稿件的片段与能用的镜头，类型按看片的判断填。
+      let fixedStories =
+            [ (i, teaser, shots', concat problems')
+            | (i, teaser, shots) <- submission0.storyInputs
+            , let allowed = Set.fromList (map (.key) (Map.findWithDefault [] i shelf.footage))
+                  results = [(shot{shotData = d}, ps) | shot <- shots, let (d, ps) = fillCuts known allowed shot.shotTemplate shot.shotData]
+                  shots' = map fst results
+                  problems' = [[i <> "：" <> p | p <- ps] | (_, ps) <- results]
+            ]
+          submission = submission0{storyInputs = [(i, t, sh) | (i, t, sh, _) <- fixedStories]}
+          cutProblems = concat [ps | (_, _, _, ps) <- fixedStories]
+          -- 原文卡摘录的原文补进出处，真真按出处核对原文片段。
+          originalsOf i = [(k, t) | (k, _, _) <- Map.findWithDefault [] i shelf.originals, Just t <- [Map.lookup k texts]]
+          written = [w{stories = [(i, t, map (citeOriginals (originalsOf i)) sc) | (i, t, sc) <- w.stories]} | seg <- segments, let w = toWritten submission seg]
+          cardProblems =
+            concat
+              [ sourceCardProblems (map snd (originalsOf i)) sc
+              | w <- written
+              , (i, _, storyScenes) <- w.stories
+              , sc <- storyScenes
+              ]
+          cardCount = length [() | w <- written, (_, _, sc) <- w.stories, c <- sc, c.template == "source-card"]
+          cardLimit = ["这一批用了 " <> tshow cardCount <> " 张 source-card（原文卡），一批最多一张：只留原话或关键数字最有分量的一条，其余改回 story 等画面" | cardCount > 1]
+          structural = structureProblems submission <> cutProblems <> cardProblems <> cardLimit
           -- 提要句不进这一段的画面，但同样要查播音稿与句中数字。
           teaserProbe =
             -- 文字卡的文字各不相同，免得质量提示把这几张探针当成“相同的主持卡”。
@@ -576,19 +669,29 @@ segmentTool env studio gallery teaserIds reserveSet (Batch _ _ segments) slot =
           limit = max 2 (round (p.seconds / 15) :: Int)
     , n > limit
     ]
-  -- 有配图的稿件必须有照片画面（E1）。
+  gallery = shelf.gallery
+  -- 有配图的稿件必须有照片画面（E1）；有实拍的必须用实拍。
   pictureProblems written =
     [ i <> " 有配图（" <> T.intercalate "、" (map fst pictures) <> "），至少要有一个 story 照片画面"
     | w <- written
     , (i, _, scenes) <- w.stories
     , let pictures = Map.findWithDefault [] i gallery
     , not (null pictures)
-    , not (any visualScene scenes)
+    , not (any ((`elem` pictureTemplates) . (.template)) scenes)
     ]
+      <> [ i <> " 有可用实拍（" <> T.intercalate "、" (map (.key) clips) <> "），第一个镜头要用 footage（低清的用 tv）"
+         | w <- written
+         , (i, _, scenes) <- w.stories
+         , let clips = Map.findWithDefault [] i shelf.footage
+         , not (null clips)
+         , case scenes of
+             first : _ -> first.template `notElem` ["footage", "tv"]
+             [] -> True
+         ]
   -- 连续的文字画面（E1）：这一批有图可用时，稿件的画面里连续文字不超过 45 秒（全片的目标是 60 秒，
   -- 段落转场与快讯列表也是文字画面，要留余地）。
   runProblems checked written =
-    if any (\i -> not (null (Map.findWithDefault [] i gallery))) storyIds
+    if any (\i -> not (null (Map.findWithDefault [] i gallery)) || not (null (Map.findWithDefault [] i shelf.footage))) storyIds
       then textRunProblems 45 checked.seconds [sc | w <- written, (_, _, scenes) <- w.stories, sc <- scenes]
       else []
   -- 各版要点后面是段落转场与快讯列表（都是文字画面）：这一批最后一条稿件有图时，最后的文字画面不超过 15 秒。
@@ -650,7 +753,7 @@ segmentTool env studio gallery teaserIds reserveSet (Batch _ _ segments) slot =
                        ( objectOf
                            [ ("article_id", S.Required (stringField "稿件编号"))
                            , ("teaser", S.Optional (stringField "提要句，进提要的稿件才写，不超过 30 字"))
-                           , ("shots", S.Required (arrayOf (shotSchema ["story", "figures", "quote", "anchor"] ["anchor", "quote"] False) 1 "镜头，按先后"))
+                           , ("shots", S.Required (arrayOf (shotSchema briefTemplates ["anchor", "quote"] False) 1 "镜头，按先后"))
                            ]
                        )
                        1

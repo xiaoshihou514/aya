@@ -19,6 +19,7 @@
 module Aya.Video.Proof (
   proofImages,
   screenImages,
+  vetClip,
   dropImages,
 ) where
 
@@ -106,7 +107,7 @@ screenImages env programLog zz directory dir assets keys = do
     [] -> pure (Map.empty, [])
     _ | Map.null files -> pure (Map.empty, [])
     viewers -> do
-      thumbs <- fetchPhotos zz directory dir (Map.toList files)
+      thumbs <- fetchPhotos zz directory dir photoSize (Map.toList files)
       gate <- newQSem 6
       results <- forConcurrently (Map.toList thumbs) \(key, path) -> bracket_ (waitQSem gate) (signalQSem gate) do
         bytes <- BS.readFile path
@@ -137,7 +138,7 @@ proofImages env programLog zz directory folder prebanned sb = do
       pure (sb, [])
     viewers -> do
       let proofDir = folder </> "proof"
-      thumbs <- fetchPhotos zz directory proofDir (Map.toList files)
+      thumbs <- fetchPhotos zz directory proofDir photoSize (Map.toList files)
       let missing = [k | k <- Map.keys files, Map.notMember k thumbs]
       unless (null missing) (warn logger ("取不回或缩不小的图（不校对，原样留着）：" <> T.intercalate "、" missing))
       gate <- newQSem 6
@@ -207,11 +208,16 @@ usesOf sb = Map.fromListWith (flip (<>)) [(k, [use s k]) | s <- sb.scenes, k <- 
     Object o -> [t | key <- ["title", "place", "label", "caption", "section", "text"], Just (String t) <- [KeyMap.lookup key o], not (T.null t)] <> concat [labelsOf x | Just (Array xs) <- [KeyMap.lookup "items" o], x <- toList xs]
     _ -> []
 
-{- | 把图取回本机、缩成长边 1024 像素的 JPEG：远程的图一次打包取回，本机的图（出版目录下的）直接缩。
+-- | 照片缩成长边 1024 像素；镜头联络表是竖长的一页八个镜头，宽 1200 像素才看得清。
+photoSize, sheetSize :: String
+photoSize = "1024x1024>"
+sheetSize = "1200x2400>"
+
+{- | 把图取回本机、按 @geometry@ 缩小成 JPEG：远程的图一次打包取回，本机的图（出版目录下的）直接缩。
 返回素材编号到缩略图的路径；取不回、缩不了的不在里面。
 -}
-fetchPhotos :: Zz -> FilePath -> FilePath -> [(Text, Text)] -> IO (Map.Map Text FilePath)
-fetchPhotos zz directory proofDir keyed = do
+fetchPhotos :: Zz -> FilePath -> FilePath -> String -> [(Text, Text)] -> IO (Map.Map Text FilePath)
+fetchPhotos zz directory proofDir geometry keyed = do
   createDirectoryIfMissing True proofDir
   let (remoteOnes, localOnes) = partition (("/" `T.isPrefixOf`) . snd) keyed
       raw = proofDir </> "raw"
@@ -239,7 +245,7 @@ fetchPhotos zz directory proofDir keyed = do
       then pure []
       else do
         let dst = proofDir </> T.unpack k <> ".jpg"
-        (code, _, _) <- readProcessWithExitCode "magick" [src <> "[0]", "-auto-orient", "-resize", "1024x1024>", "-strip", "-quality", "80", dst] ""
+        (code, _, _) <- readProcessWithExitCode "magick" [src <> "[0]", "-auto-orient", "-resize", geometry, "-strip", "-quality", "80", dst] ""
         pure [(k, dst) | code == ExitSuccess]
 
 -- | 让能看图的模型看一张图。返回结论（没有看成时为空）与记录。
@@ -333,6 +339,105 @@ verdictTool sceneIds slot =
         )
       ]
 
+{- | 看一段实拍的镜头联络表（一页八个镜头，每个镜头首、中、尾三帧）：逐个镜头判断类型、画面里是什么、
+与稿件是否相关、是否合出版规范。@context@ 是稿件（或深度报告的这一部分）的说明，@dir@ 放缩小的联络表。
+没有能看图的模型或没有看成时返回空（片段不交给撰稿）。
+-}
+vetClip :: Env -> Log -> Zz -> FilePath -> FilePath -> Text -> Clip -> IO (Maybe (Map.Map Int ShotView), [StepReport])
+vetClip env programLog zz directory dir context c = case viewersOf env of
+  [] -> pure (Nothing, [])
+  viewers -> do
+    let logger = within "看实拍" programLog
+        pages = take 4 c.sheets
+    thumbs <- fetchPhotos zz directory dir sheetSize [(c.key <> "-" <> tshow k, f) | (k, f) <- zip [1 :: Int ..] pages]
+    images <- mapM (fmap base64 . BS.readFile) (Map.elems thumbs)
+    if null images
+      then warn logger ("取不回 " <> c.key <> " 的镜头联络表，不用这段实拍") >> pure (Nothing, [])
+      else do
+        let shown = [s.n | s <- c.shots, s.n <= 8 * length images]
+            label = "看实拍·" <> c.key
+            viewerEnv = case viewers of
+              first : rest -> env{primary = first, fallback = case rest of
+                second : _ -> Just second
+                [] -> Nothing}
+            attempt model = do
+              slot <- newIORef Nothing
+              runAgentWith viewerEnv Limits{turns = 3, minutes = 8} label model (T.unlines (clipSystem <> policyLines env.config)) [compiled (shotsTool shown slot)] (clipPrompt context c (length images)) [AI.ImageContent{imageData = i, mimeType = "image/jpeg"} | i <- images] "你还没有调用 submit_shots。请现在调用 submit_shots 交出每个镜头的判断。" slot
+        (run, problems) <- withFallback viewerEnv label attempt (const [])
+        let usable = maybe 0 (Map.size . Map.filter ((`elem` ["scene", "interview"]) . (.kind))) run.value
+            summary = case run.value of
+              Just _ -> label <> "：" <> tshow (length shown) <> " 个镜头，能用 " <> tshow usable <> " 个，" <> run.modelName <> "。"
+              Nothing -> label <> "：没有看成。"
+            details = object ["clip" .= c.key, "title" .= c.title, "credit" .= c.credit, "shots" .= [object ["n" .= n, "kind" .= v.kind, "description" .= v.description] | (n, v) <- maybe [] Map.toList run.value]]
+        say logger summary
+        pure (run.value, [stepReport ("video.clip." <> c.key) summary run problems details])
+
+clipSystem :: [Text]
+clipSystem =
+  [ "你是幻想乡新闻社《東亞視界》视频部的图片编辑，负责挑选新闻节目里用的实拍镜头。节目面向中国大陆的观众，按中国大陆的出版与播出规范把关。"
+  , "你会看到一段新闻视频的镜头联络表：每行一个镜头，左上角写着镜头编号与起止时间，三张图是这个镜头的首、中、尾三帧。红框是程序识别出的字幕、标题条，蓝框是台标（字幕与台标由程序遮挡或保留，不影响判断）。"
+  , "逐个镜头判断 kind："
+  , "· scene：事件现场或与稿件相关的实景（街道、人群、会场、设施、灾区、车辆装备等）；"
+  , "· interview：人物对着镜头讲话的采访或现场讲话（官员发言、当事人、专家）；"
+  , "· studio：演播室、主持人、播报台；reporter：记者出镜、连线；graphics：图表、动画、字幕板、片头片尾、台标画面、别家的分屏；"
+  , "· unrelated：与这条稿件说的事情无关（别的事件、别的地方），会让观众误会；"
+  , "· reject：不合出版规范：把台湾当局当作国家的旗帜、徽章、官方场面；分裂国家的标语；地图；血腥、尸体、重伤；可辨认的未成年受害者特写；其他违反本报内容禁区的内容。"
+  , "拿不准是不是这件事的，只要画面里没有与稿件矛盾的东西（旗帜、标牌、地标），按 scene 算；但别的国家、别的事件的画面一定是 unrelated。"
+  , "description 用一句话写这个镜头里是什么（景别、场所、人物、动作、可见的文字，不超过 30 字），撰稿靠它挑镜头。"
+  , "每个镜头写一条，最后调用一次 submit_shots。"
+  ]
+
+clipPrompt :: Text -> Clip -> Int -> Text
+clipPrompt context c pages =
+  T.unlines
+    [ "稿件：" <> context
+    , "视频：" <> c.credit <> (if T.null c.date then "" else "，" <> c.date) <> (if T.null c.title then "" else "，标题“" <> c.title <> "”") <> "，" <> tshow c.width <> "×" <> tshow c.height <> "，共 " <> tshow (length c.shots) <> " 个镜头。"
+    , "附上的是联络表的前 " <> tshow pages <> " 页（每页 8 个镜头）。"
+    ]
+
+shotsTool :: [Int] -> IORef (Maybe (Map.Map Int ShotView)) -> LT.AgentTool Value
+shotsTool shown slot =
+  L.agentTool
+    "submit_shots"
+    "交出每个镜头的判断。"
+    (L.jsonParams schema)
+    \_ (v :: Value) _ _ -> do
+      let parsed =
+            [ (n, ShotView{kind, description})
+            | Object o <- case v of
+                Object top | Just (Array xs) <- KeyMap.lookup "shots" top -> toList xs
+                _ -> []
+            , Just (Number x) <- [KeyMap.lookup "n" o]
+            , let n = round x :: Int
+            , Just (String kind) <- [KeyMap.lookup "kind" o]
+            , let description = case KeyMap.lookup "description" o of
+                    Just (String d) -> d
+                    _ -> ""
+            ]
+          missing = [n | n <- shown, n `notElem` map fst parsed]
+      if length missing > length shown `div` 3
+        then pure (problemsResult ["这些镜头没有写：" <> T.intercalate "、" (map tshow missing) <> "。每个镜头写一条"])
+        else do
+          writeIORef slot (Just (Map.fromList parsed))
+          pure (stopResult "已收到。")
+ where
+  schema =
+    objectOf
+      [ ( "shots"
+        , S.Required
+            ( arrayOf
+                ( objectOf
+                    [ ("n", S.Required (intField "镜头编号" 1 999))
+                    , ("kind", S.Required (choice ["scene", "interview", "studio", "reporter", "graphics", "unrelated", "reject"] "镜头类型"))
+                    , ("description", S.Required (stringField "这个镜头里是什么，一句话，不超过 30 字"))
+                    ]
+                )
+                1
+                "每个镜头一条"
+            )
+        )
+      ]
+
 {- | 从画面里去掉图：@removals@ 是画面编号到要去掉的图。照片画面去掉主图时由下一张接替；一张不剩的
 改成文字卡（section 取前面最近的段名、部分标题或文字卡的 section，text 取屏幕标题），各句并到一步。
 提要（teasers）等别的画面只去掉缩略图。
@@ -395,8 +500,15 @@ dropImages removals sb
                               , reserve = s.reserve
                               }
                    in map card (zip [1 ..] stepsOf)
+      | s.template `elem` ["montage", "collage"] -> [s{payload = Object (KeyMap.map (dropEntries gone) o)}]
       | otherwise -> [s{payload = Object (KeyMap.map (removeFrom gone) o)}]
     _ -> [s]
+  -- 照片连切与剪报拼贴：整条去掉（剩下的张数不够时由校验去掉整个画面）。
+  dropEntries gone = \case
+    Array xs -> Array (V.filter (\case
+      Object x | Just (String t) <- KeyMap.lookup "image" x -> Set.notMember t gone
+      _ -> True) xs)
+    v -> v
   -- 别的画面：列表里写着这张图的条目去掉图字段。
   removeFrom gone = \case
     Array xs -> Array (V.map (\case
