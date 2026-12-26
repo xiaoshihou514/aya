@@ -6,9 +6,11 @@
 module Aya.Search (
   Hit (..),
   CommonsFile (..),
+  CommonsVideo (..),
   searchNews,
   searchWikipedia,
   searchCommons,
+  searchCommonsVideos,
   readWikipedia,
   wikipediaPage,
   hostOf,
@@ -144,10 +146,10 @@ searchCommons :: Http -> Int -> Text -> IO (Either Text [CommonsFile])
 searchCommons http limit query = attempt (1 :: Int)
  where
   -- 共享资源的检索按来源地址限制并发，同时来的请求多了会答“too busy”（这时没有 query 字段，不能当成
-  -- 没检索到）：全程序的检索排队一个一个来，还忙就等一会儿再试，最多三次。
+  -- 没检索到）：全程序的检索排队一个一个来，还忙就等一会儿再试（见 'commonsBackoff'）。
   attempt n = do
     body <-
-      withMVar commonsLock \_ -> fetchApi
+      withMVar commonsLock \_ -> (<* threadDelay 800000) $ fetchApi
         http
         ( "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch="
             <> encode (query <> " filetype:bitmap")
@@ -162,7 +164,7 @@ searchCommons http limit query = attempt (1 :: Int)
           files <- either (Left . T.pack) Right (parseEither pages value)
           Right (take limit [f | (_, f) <- sortOn fst files, usable f])
     case parsed of
-      Left _ | n < 3 -> threadDelay (n * 5000000) >> attempt (n + 1)
+      Left _ | n < commonsAttempts -> commonsBackoff n >> attempt (n + 1)
       _ -> pure parsed
   pages = withObject "commons" \o -> do
     q <- o .:? "query"
@@ -197,6 +199,103 @@ searchCommons http limit query = attempt (1 :: Int)
       && not (any (`T.isInfixOf` T.toLower f.title) excluded)
       && not (rocOfficial (T.unwords [f.title, f.description, f.artist]))
   excluded = ["map", "karte", "carte", "mapa", "карта", "地图", "locator", "location", "flag", "coat of arms", "coat_of_arms", "emblem", "seal of", "logo", "diagram", "chart", "graph", "orthographic", ".svg", ".gif", ".tif", "relief", "topograph", "border", "boundary"]
+
+-- | 维基共享资源上的一段视频：文件页、取片用的地址（转码的版本，不超过 1080 线）、时长、拍摄日期。
+data CommonsVideo = CommonsVideo
+  { file :: CommonsFile
+  , url :: Text
+  , duration :: Double
+  , date :: Text
+  }
+  deriving stock (Show)
+
+{- | 在维基共享资源里检索视频（资料画面：城市、街道、河流、设施、仪式），按相关度排，最多 @limit@ 个。
+只要横幅、不低于 720 线、5 秒到 10 分钟、有许可的；筛掉的与照片相同（地图、旗帜，台湾当局的官方场面）。
+取片地址用共享资源转码好的 WebM（原片常是几百兆的 4K），没有转码的用原片。
+-}
+searchCommonsVideos :: Http -> Int -> Text -> IO (Either Text [CommonsVideo])
+searchCommonsVideos http limit query = attempt (1 :: Int)
+ where
+  attempt n = do
+    body <-
+      withMVar commonsLock \_ -> (<* threadDelay 800000) $ fetchApi
+        http
+        ( "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch="
+            <> encode (query <> " filetype:video")
+            <> "&prop=videoinfo&viprop=url%7Csize%7Cderivatives%7Cextmetadata&viextmetadatafilter=Artist%7CLicenseShortName%7CImageDescription%7CDateTimeOriginal&viextmetadatalanguage=zh"
+        )
+    let parsed = do
+          text <- body
+          value <- either (Left . T.pack) Right (eitherDecodeStrict (TE.encodeUtf8 text))
+          case value of
+            Object o | Just (Object e) <- KeyMap.lookup "error" o -> Left (maybe "接口出错" (\case String t -> t; _ -> "接口出错") (KeyMap.lookup "info" e))
+            _ -> pure ()
+          videos <- either (Left . T.pack) Right (parseEither pages value)
+          Right (take limit [v | (_, v) <- sortOn fst videos, usable v])
+    case parsed of
+      Left _ | n < commonsAttempts -> commonsBackoff n >> attempt (n + 1)
+      _ -> pure parsed
+  pages = withObject "commons" \o -> do
+    q <- o .:? "query"
+    case q of
+      Nothing -> pure []
+      Just q' -> do
+        ps <- q' .: "pages"
+        case ps of
+          Object m -> pure (mapMaybe video (KeyMap.elems m))
+          _ -> pure []
+  video = \case
+    Object p -> do
+      String title <- KeyMap.lookup "title" p
+      Number index <- KeyMap.lookup "index" p
+      Array infos <- KeyMap.lookup "videoinfo" p
+      Object info <- case toList infos of
+        x : _ -> Just x
+        [] -> Nothing
+      String page <- KeyMap.lookup "descriptionurl" info
+      String original <- KeyMap.lookup "url" info
+      Number w <- KeyMap.lookup "width" info
+      Number h <- KeyMap.lookup "height" info
+      let meta key = case KeyMap.lookup "extmetadata" info of
+            Just (Object m) | Just (Object v) <- KeyMap.lookup key m, Just (String t) <- KeyMap.lookup "value" v -> htmlToText t
+            _ -> ""
+          seconds = case KeyMap.lookup "duration" info of
+            Just (Number d) -> realToFrac d
+            _ -> 0
+          -- 转码的 WebM 里不超过 1080 线的最大一个。
+          derived =
+            [ (dh, src)
+            | Just (Array ds) <- [KeyMap.lookup "derivatives" info]
+            , Object d <- toList ds
+            , Just (String src) <- [KeyMap.lookup "src" d]
+            , Just (String kind) <- [KeyMap.lookup "type" d]
+            , "video/webm" `T.isPrefixOf` kind
+            , Just (Number dh) <- [KeyMap.lookup "height" d]
+            , dh <= 1080
+            ]
+          source = case reverse (sortOn fst derived) of
+            (_, src) : _ -> src
+            [] -> original
+          file' = CommonsFile{title, page, width = truncate w, height = truncate h, artist = T.strip (meta "Artist"), license = T.strip (meta "LicenseShortName"), description = T.strip (meta "ImageDescription")}
+      pure (index, CommonsVideo{file = file', url = source, duration = seconds, date = T.take 10 (T.strip (meta "DateTimeOriginal"))})
+    _ -> Nothing
+  usable v =
+    v.file.width > v.file.height
+      && v.file.height >= 720
+      && v.duration >= 5
+      && v.duration <= 600
+      && not (T.null v.file.license)
+      && not (any (`T.isInfixOf` T.toLower v.file.title) ["map", "karte", "flag", "logo", "animation", "diagram", "timelapse of the earth"])
+      && not (rocOfficial (T.unwords [v.file.title, v.file.description, v.file.artist]))
+
+{- | 共享资源的检索忙的时候（高峰时段三次里常有两次答“too busy”），隔 4、8、12……秒再试，最多六次；
+等待不占排队锁，别的检索照常进行。
+-}
+commonsAttempts :: Int
+commonsAttempts = 6
+
+commonsBackoff :: Int -> IO ()
+commonsBackoff n = threadDelay (n * 4000000)
 
 -- | 维基共享资源检索的排队锁（全程序一个）。
 commonsLock :: MVar ()

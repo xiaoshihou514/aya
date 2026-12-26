@@ -304,12 +304,13 @@ recordEvidence zz logger folder board texts = do
         say logger ("全片的出处检查：不符 " <> count "mismatch" <> " 处，查不到 " <> count "unknown" <> " 处（只作记录，见 evidence.json）")
 
 {- | 定稿：把工作台里登记的素材放进分镜，同一张图超过两次的先从照片画面里去掉（'limitImageUses'），
+没叠在照片上的关键词卡改成主持卡（'rescueKeywords'），
 整体校验；有问题的画面（片头、片尾除外）去掉再校验一次。
 返回分镜与按估计时长算的节奏指标（R3）；没达到目标的指标与质量提示的条数写进日志。
 -}
 finalize :: Zz -> Log -> Storyboard -> IO (Value, Maybe Value)
 finalize zz logger board = do
-  let sb0 = limitImageUses board
+  let sb0 = rescueKeywords (limitImageUses board)
   (problems0, reply0) <- check sb0
   (sb, reply) <- case problems0 of
     [] -> pure (sb0, reply0)
@@ -401,7 +402,8 @@ renderProgram env zz directory folder options logger program board = do
             Object o -> o
             _ -> KeyMap.empty
           ok = Zz.isOk result
-      fetched <- forM ["mp4", "srt", "jpg", "chapters.txt"] \ext -> do
+      -- 没出成时远程目录里还是上一次的成片：不取回，免得把旧片当成这一次的放进出版目录。
+      fetched <- forM (if ok then ["mp4", "srt", "jpg", "chapters.txt"] else []) \ext -> do
         let name = program <> "." <> ext
         got <- Zz.fetch zz (out <> "/" <> name) directory
         pure (either (Just . ((name <> "：") <>)) (const Nothing) got)

@@ -340,6 +340,12 @@ outlineSystem env =
     , ""
     , "全片结构：片头 → 冷开场（约 25 秒，用一个最抓人的事实或场景开场）→ 4 到 6 个部分（每部分前有章节卡，写部分标题与一个问题）→ 结尾（约 30 秒）→ 资料卡 → 片尾。"
     , ""
+    , "我们学的是几位做国际观察与历史讲述的视频作者。他们的片子好看，靠的是这几样，提纲要替撰稿安排好："
+    , "· 冷开场先抓人，再抛问题。常用四种开法：反常（“说起电信诈骗，大家想到东南亚；最近被押回国的一批，却来自一个非洲岛国”）；矛盾（查出了毒，追责的条款却被删了）；流行说法与事实的落差（“有人说这是某某统治北欧的开始，事实如何？”）；和观众的关系（这件事会怎样落到普通人身上）。"
+    , "· 讲一个观众陌生的国家或地区，先花半分钟给一个能想象的样子：在哪里、多大、多少人、靠什么过日子，用观众熟悉的东西作比（比较的数字要在材料里），再进入历史与今天。"
+    , "· 历史像讲故事：从一个转折点讲起，有人物、有选择、有后果，一步步讲到今天为什么会这样；年份交给画面。"
+    , "· 每部分都在推进同一个问题，部分与部分之间用一个新问题接上，观众始终知道“我们讲到哪一步了”。"
+    , ""
     , "先定主线，再排各部分。观众反映以前的片子信息太多、没有主线、各部分各讲各的，串不起来，看着累也无聊。这一次："
     , "· spine.question：全片只回答一个问题（不超过 30 字），观众能用一句话复述。例如“日本为什么敢把核潜艇写进文件，却不敢碰‘不运进’？”，而不是“日本安保政策的方方面面”。"
     , "· spine.answer：看完全片，观众应当记住的一句话结论（不超过 60 字）。"
@@ -359,8 +365,8 @@ outlineSystem env =
     , "1. title 是片名，不超过 24 字；每部分的 title 不超过 14 字，question 是这一部分回答的问题，不超过 30 字。"
     , "2. 每部分的 brief 不超过 200 字：写这几个要点怎么讲、用哪个例子、用哪些材料，避免各部分重复；不要写成事实清单。"
     , "3. 每部分至少指定两份材料（materials 写材料编号）。材料不够时先用 search_news、search_wikipedia 检索、用 read_page 细读，读到的网页会登记为新材料；尤其是背景部分，可以多读维基百科的相关条目（政党、选举、历史事件、人物）。"
-    , "4. 画面（visuals）：电视靠画面说话，每个部分至少要有两个照片或图表画面（story、chart）。至少一个部分有大事记（timeline），“背景”部分一定要有；至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；有分量的原话用 quote，各方说法用 voices。"
-    , "   image_queries：每部分写 1 到 2 个到维基共享资源（Wikimedia Commons）找照片的检索词，用英文或当地文字，写具体的地方、设施、人物或场景（例如“Toktogul Dam”“Bishkek thermal power plant”“Shavkat Mirziyoyev”），不要写抽象的概念；程序按它找照片分给这一部分。不要找地图。不要检索中国的机构、会议与官员（例如“中国外交部记者会”）：维基共享资源上同名的照片多是台湾当局的，中方的画面用本报配图与材料网页里的图。"
+    , "4. 画面（visuals）：电视靠画面说话，画面以照片与实拍为主（story、footage、montage、collage、satellite），文字卡只是退路，每个部分至少要有两个照片或图表画面。至少一个部分有大事记（collage 剪报拼贴或 timeline），“背景”部分一定要有；至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；有分量的原话用 quote，各方说法用 voices。"
+    , "   image_queries：每部分写 2 到 3 个到维基共享资源（Wikimedia Commons）找照片的检索词，用英文或当地文字，写具体的地方、设施、人物或场景（例如“Toktogul Dam”“Bishkek thermal power plant”“Shavkat Mirziyoyev”），不要写抽象的概念；除了主体，也写一两个地点与场景（街道、河流、港口、市场、旧照片，例如“Mae Sai border bridge”“Shan State village”），给背景与过渡句配画面；讲历史的部分可以检索历史照片（例如“Burma 1947 Panglong Conference”）。程序按它找照片分给这一部分。不要找地图。不要检索中国的机构、会议与官员（例如“中国外交部记者会”）：维基共享资源上同名的照片多是台湾当局的，中方的画面用本报配图与材料网页里的图。"
     , "5. 各部分秒数合计约 " <> tshow (round (cfg.targetMinutes * 60 - fixedSeconds 5) :: Int) <> " 秒（全片 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，减去片头、冷开场、章节卡、结尾等约 " <> tshow (round (fixedSeconds 5) :: Int) <> " 秒），每部分 120 到 300 秒。时间多花在把要点讲透上，不要拿更多事实去填；配图少、只能靠大事记与图表撑画面的部分（常常是“背景”）不要超过 240 秒，宁可拆成两部分。"
     , "6. cold_open 写冷开场怎样摆出线索（thread）、引出全片的问题；ending 写结尾怎样回答全片的问题（spine.answer）、落回线索（不加新事实）。"
     , "最后调用一次 submit_outline 交稿；没有通过检查时按问题清单改正后重交。"
@@ -415,7 +421,7 @@ outlineTool env desk slot =
                     , ("materials", S.Required (arrayOf (stringField "材料编号") 2 "用到的材料"))
                     , ("seconds", S.Required (S.num S.defaultNumberOptions{S.numberAnnotations = annotated "秒数"}))
                     , ("visuals", S.Optional (arrayOf (choice visualKinds "画面模板") 0 "打算用的画面"))
-                    , ("image_queries", S.Optional (arrayOf (stringField "检索词，英文或当地文字，写具体的地方、设施、人物或场景") 0 "到维基共享资源找照片的检索词，1 到 2 个"))
+                    , ("image_queries", S.Optional (arrayOf (stringField "检索词，英文或当地文字，写具体的地方、设施、人物或场景") 0 "到维基共享资源找照片的检索词，2 到 3 个（主体一个，地点、场景或历史照片一两个）"))
                     ]
                 )
                 4
@@ -448,9 +454,9 @@ outlineProblems env texts o =
       ]
     <> [ "至少要有一个“背景”部分，专讲历史沿革与制度背景" | null background ]
     <> [ "“背景”部分合计 " <> tshow (round backgroundSeconds :: Int) <> " 秒，不到各部分总时长的四分之一（" <> tshow (round (total / 4) :: Int) <> " 秒）" | not (null background), backgroundSeconds < total / 4 ]
-    <> [ "至少一个部分要有大事记（visuals 里写 timeline）" | "timeline" `notElem` allVisuals ]
-    <> [ "“背景”部分“" <> p.title <> "”要有大事记（visuals 里写 timeline）" | p <- background, "timeline" `notElem` p.visuals ]
-    <> [ "第 " <> tshow k <> " 部分要写 1 到 2 个 image_queries（到维基共享资源找照片的检索词）" | cfg.commonsImages > 0, (k, p) <- zip [1 :: Int ..] o.parts, null (filter (not . T.null . T.strip) p.imageQueries) ]
+    <> [ "至少一个部分要有大事记（visuals 里写 collage 或 timeline）" | not (any (`elem` allVisuals) ["timeline", "collage"]) ]
+    <> [ "“背景”部分“" <> p.title <> "”要有大事记（visuals 里写 collage 或 timeline）" | p <- background, not (any (`elem` p.visuals) ["timeline", "collage"]) ]
+    <> [ "第 " <> tshow k <> " 部分要写 2 到 3 个 image_queries（到维基共享资源找照片的检索词：主体一个，地点、场景或历史照片一两个）" | cfg.commonsImages > 0, (k, p) <- zip [1 :: Int ..] o.parts, length (filter (not . T.null . T.strip) p.imageQueries) < 2 ]
     <> [ "至少一个部分要有图表或数字卡（chart 或 figures）" | not (any (`elem` allVisuals) ["chart", "figures"]) ]
     <> [ "各部分共 " <> tshow (round total :: Int) <> " 秒，应在 " <> tshow (round low :: Int) <> " 到 " <> tshow (round high :: Int) <> " 秒之间" | n >= 4, total < low || total > high ]
  where
@@ -524,7 +530,7 @@ harvestMaterials desk ms =
     outcome <- findImages desk.studio (object ["url" .= u, "media" .= fitText 16 m.media, "max" .= (3 :: Int)])
     pure (m.materialId, either (const []) (\(found, _) -> [f | f <- found, f.fresh]) outcome)
 
-{- | 按提纲的检索词从维基共享资源找照片：每部分最多两个检索词，每个取 @commons_images@ 张，
+{- | 按提纲的检索词从维基共享资源找照片：每部分最多三个检索词，每个取 @commons_images@ 张，
 署名写作者与许可。
 -}
 harvestCommons :: Env -> Desk -> Outline -> IO (Map.Map Int [Found])
@@ -532,7 +538,7 @@ harvestCommons env desk outline
   | cfg.commonsImages <= 0 = pure Map.empty
   | otherwise =
       Map.fromList <$> forConcurrently (zip [1 :: Int ..] outline.parts) \(k, plan) -> do
-        found <- forM (take 2 (nub [q | q <- map T.strip plan.imageQueries, not (T.null q)])) \query -> do
+        found <- forM (take 3 (nub [q | q <- map T.strip plan.imageQueries, not (T.null q)])) \query -> do
           hits <- commonsPhotos env.http desk.studio cfg.commonsImages query
           case hits of
             Left why -> do
@@ -544,7 +550,8 @@ harvestCommons env desk outline
   cfg = env.config.video.deep
 
 {- | 从材料的原文网页找实拍：先找各部分用到的材料，每份最多一段，全片最多 @footage_clips@ 段。
-每段分给用到这份材料的部分（几个部分都用时给实拍少的），没人用的给实拍最少的部分。
+每段分给用到这份材料的部分（几个部分都用时给实拍少的），没人用的给实拍最少的部分。没分到新闻视频的部分，
+按提纲的检索词到维基共享资源找一段资料画面。
 -}
 harvestFootage :: Env -> Desk -> Feature -> Outline -> [Material] -> IO (Map.Map Int [Clip])
 harvestFootage env desk feature outline ms
@@ -554,7 +561,7 @@ harvestFootage env desk feature outline ms
           ordered = [m | key <- used, m <- ms, m.materialId == key] <> [m | m <- ms, m.materialId `notElem` used]
           candidates = take (2 * cfg.footageClips) [(m, u) | m <- ordered, Just u <- [m.url]]
       found <- forConcurrently candidates \(m, u) -> do
-        got <- gatherClips desk.studio Want{label = m.materialId, pages = [(u, m.media)], titles = [], context = feature.headline <> "（" <> m.media <> "：" <> clip 60 m.title <> "）", limit = 1}
+        got <- gatherClips env.http desk.studio Want{label = m.materialId, pages = [(u, m.media)], titles = [], context = feature.headline <> "（" <> m.media <> "：" <> clip 60 m.title <> "）", limit = 1, broll = []}
         pure [(m.materialId, c) | c <- got]
       let picked = take cfg.footageClips (concat found)
           n = max 1 (length outline.parts)
@@ -565,7 +572,12 @@ harvestFootage env desk feature outline ms
                   ks -> ks
                 k = snd (minimum [(length (Map.findWithDefault [] j assigned), j) | j <- options])
              in Map.insertWith (flip (<>)) k [c] assigned
-      pure (foldl place Map.empty picked)
+          fromMaterials = foldl place Map.empty picked
+      -- 没分到新闻视频的部分，按它的检索词到维基共享资源找一段资料画面（地点、场景在前）。
+      broll <- forConcurrently [(k, p) | (k, p) <- zip [1 :: Int ..] outline.parts, null (Map.findWithDefault [] k fromMaterials), not (null p.imageQueries)] \(k, p) -> do
+        got <- gatherClips env.http desk.studio Want{label = "第 " <> tshow k <> " 部分", pages = [], titles = [], context = feature.headline <> "（这一部分讲“" <> p.title <> "”：" <> clip 80 p.brief <> "）", limit = 1, broll = drop 1 p.imageQueries <> take 1 p.imageQueries}
+        pure (k, got)
+      pure (Map.unionWith (<>) fromMaterials (Map.fromList [(k, cs) | (k, cs) <- broll, not (null cs)]))
  where
   cfg = env.config.video.deep
 
@@ -676,11 +688,11 @@ partSystem env studio =
     , "· 这一部分的最后一两句收束这一部分的结论，并自然地引出下一部分要回答的问题（见“结尾抛出的问题”）；在关键处回扣全片的线索，但不要每段都重复。章节开头的承上启下由统稿写，你从第一个要点直接讲起。"
     , ""
     , "写法："
-    , "1. 按后面附的播音稿规范写给耳朵听：短句，一句一个意思，先说结论再说细节。篇幅按分配的秒数写，大约每秒 4 个字，误差不超过 12%。"
+    , "1. 按后面附的播音稿规范写，尤其是第一节“讲法”：像一个懂行的人讲给朋友听，不写成论文，也不写成通稿。从一个具体的人、场景、文件或反常的事实讲起；替观众问出“为什么”“凭什么”“然后呢”，再回答；每个事实接上它的后果（“这就意味着……”“结果呢……”）；讲各方时说出每一方要什么、怕什么；关键数字配一个材料里的参照；讲历史像讲故事，从转折点讲起，交代谁做了什么、为什么、结果怎样。短句为主，口语，可以用“我们”“咱们”。篇幅按分配的秒数写，大约每秒 4 个字，误差不超过 12%。"
     , "2. 事实只能来自材料：数字、日期、人名、引语与原文一致，不编造，拿不准的不写。材料不够时可以检索、细读，读到的网页会登记为新材料。"
     , "3. 每句配音的 refs 写支持这句话的材料编号；含数字、日期、人名、引语的句子必须写。程序会逐句核对句中的数字，核对不上的交给核查，核查不通过的句子会被删掉。"
-    , "4. 镜头：电视靠画面说话，这一部分至少要有两个照片或图表画面（三分钟以上的部分三个），图库里的图尽量都用上。照片用 story：title 是屏幕标题（不超过 14 字，写这个画面的要点，不要写部分标题），image 写图片编号，分 2 到 3 步时每步换一张不同的图（第 2、3 步的图写进 images）。只用分给这一部分的图（见下面的图库），或用 find_images 从材料网页另找的图；标着“小图”的尽量不用。照片、图表要穿插开：连续的文字画面（数字卡、主持卡、引语、各方说法、大事记都算）不超过 70 秒，开头 30 秒内、结尾最后 40 秒内要有照片或图表（前后都接着章节卡）。"
-    , "   关键数字用 figures 数字卡或 chart 图表（make_chart 当场核对出处，通过的才有编号）：figures 的 value 只写数量（金额、比例、电量、人数等，连同单位），不写日期、年份，也不写不含数字的文字。时间线用 timeline 大事记，至少 3 条；“背景”部分一定要有一张大事记。有分量的原话用 quote 引语卡；各方说法对照用 voices（至少两方）；文字要点用 anchor 文字卡（section 写本部分标题，text 写要点）。数字卡、引语卡、大事记与各方说法的 evidence 从材料里逐字摘出含这个事实的一段，对不上原文的会被退回；外语原话译成中文时写 translated: true。"
+    , "4. 镜头：画面以真实的画面为主。我们学的那几位作者，屏幕上几乎一直是实拍、照片、老照片与资料片，几秒一换，文字只在字幕里；文字卡（anchor、figures、quote、voices、timeline）是没有画面时的退路。程序会查：照片与实拍画面至少占这一部分的一半（图库的图不够时按每张图约 7 秒算）。照片用 story：title 是屏幕标题（不超过 14 字，写这个画面的要点，不要写部分标题），image 写图片编号，分 2 到 3 步、每步换一张不同的图（第 2、3 步的图写进 images）。只用分给这一部分的图（见下面的图库），或用 find_images 从材料网页另找的图；标着“小图”的尽量不用。图库里的资料照片（人物、建筑、城市、河流、矿区）可以配背景、地点与过渡的句子，但不要拿它当成当天的现场来讲。没有专门画面的过渡句用 keyword 压在前一个照片上，不要停在主持卡上念。连续的文字画面不超过 70 秒，开头 30 秒内、结尾最后 40 秒内要有照片（前后都接着章节卡）。"
+    , "   关键数字用 figures 数字卡或 chart 图表（make_chart 当场核对出处，通过的才有编号）：figures 的 value 只写数量（金额、比例、电量、人数等，连同单位），不写日期、年份，也不写不含数字的文字。讲年代用大事记：图库里有老照片、历史照片时优先用 collage（剪报拼贴，每条写年份与说明，逐张贴上，比文字的时间线好看），没有时用 timeline（至少 3 条）；“背景”部分一定要有其中一种。有分量的原话用 quote 引语卡；各方说法对照用 voices（至少两方）；文字要点用 anchor 文字卡（section 写本部分标题，text 写要点）。数字卡、引语卡、大事记与各方说法的 evidence 从材料里逐字摘出含这个事实的一段，对不上原文的会被退回；外语原话译成中文时写 translated: true。"
     , "   实拍：列着“分给这一部分的实拍”的，在讲到相关事件时用 footage（全屏实拍）：cuts 列 1 到 4 个镜头，每个写 clip（片段编号）与 shot（镜头编号），只选列出的镜头，全景、中景、近景依次接，每个镜头放 2.5 到 5 秒（看列出的起止时间）；一步一个镜头，配音按步分开。低清片段只能用 tv（小电视）。不是当天这件事的画面不要用来讲当天的事。"
     , "   活照片与空间：story 的横幅照片有前景、背景层次时写 motion: parallax（景深视差，人像特写不用），或写 data.detail 推到照片里的一个框；同一事件的 3 到 4 张照片用 montage 快速连切；讲历史时用 collage（剪报拼贴，代替部分大事记文字卡，每条写年份与说明，evidence 逐字摘自材料）；交代地点用 satellite（卫星影像从地区推到地点，place 先用 locate 查，查不到的换附近的城市）。"
     , "   原文卡：有分量的原话、关键数字的出处、条约与法律条文，用 source-card 代替引语卡与主持卡：paragraphs 从材料原文里逐字摘一两段（不翻译、不改写，合计不超过 200 字或 120 个词），highlight 是其中要划出的那一句（逐字），title 照抄原文标题（超过 60 字的只抄前半句），media 写媒体或机构名，lang 写原文语言（ja、ko、en、ru、zh……），points 写一到三条中文要点（逐条出现，配音分步对应），各句 refs 写这份材料的编号。过渡句可以用 keyword（关键词叠在前一个画面上，停 2 到 4 秒），只能紧接在 story、footage、montage、satellite 后面。"
@@ -770,6 +782,9 @@ partTool env desk available others ownClips k plan slot =
           spokenNumbers = sum [length (digitRuns l.text) | s <- scenes, l <- s.sentences, l.voice /= "quote"]
           numberLimit = (if plan.kind == "背景" then backgroundNumbersPerMinute else numbersPerMinute) * got / 60
           cards = length (filter ((== "source-card") . (.template)) scenes)
+          -- 真实画面的秒数：至少占一半，但图不够时按每张图约 7 秒、每段实拍约 14 秒算，不强求。
+          pictured = sum [Map.findWithDefault 0 sc.sceneId checked.seconds | sc <- scenes, sc.template `elem` ["story", "footage", "tv", "montage", "collage", "satellite", "keyword"]]
+          pictureFloor = min (0.5 * got) (7 * fromIntegral (available + 2 * Set.size ownClips))
           problems =
             concatMap snd fixed
               <> cardProblems
@@ -782,12 +797,15 @@ partTool env desk available others ownClips k plan slot =
               <> [ "这一部分只有 " <> tshow visuals <> " 个照片或图表画面（footage、tv、story、montage、collage、satellite、chart），至少要 " <> tshow wanted <> " 个：用图库里分给这一部分的图（每步换一张），或做一张图表"
                  | visuals < wanted
                  ]
-              <> [ "“背景”部分要有一张大事记（timeline，至少 3 条），交代来龙去脉" | plan.kind == "背景", not (any ((== "timeline") . (.template)) scenes) ]
+              <> [ "“背景”部分要有大事记（有老照片时用 collage 剪报拼贴，没有时用 timeline，至少 3 条），交代来龙去脉" | plan.kind == "背景", not (any ((`elem` ["timeline", "collage"]) . (.template)) scenes) ]
               <> [ "图 " <> T.intercalate "、" borrowed <> " 分给了别的部分或留给开场，换用分给这一部分的图" | not (null borrowed) ]
               <> [ "配音里有 " <> tshow spokenNumbers <> " 个数字（日期、年份也算），这一部分约 " <> tshow (round got :: Int) <> " 秒，不超过 " <> tshow (floor numberLimit :: Int) <> " 个：只留观众要记住的，其余删掉或改成“近一半”“几十年来”这样的说法，日期能省就省；时长用解释与例子补"
                  | fromIntegral spokenNumbers > numberLimit
                  ]
               <> (if available > 0 then textRunProblems 70 checked.seconds scenes <> edgeProblems checked.seconds scenes else [])
+              <> [ "照片与实拍画面（story、footage、montage、collage、satellite、keyword）只有约 " <> tshow (round pictured :: Int) <> " 秒，按图库里的 " <> tshow available <> " 张图" <> (if Set.null ownClips then "" else "和 " <> tshow (Set.size ownClips) <> " 段实拍") <> "，至少要约 " <> tshow (round pictureFloor :: Int) <> " 秒：把文字卡讲的内容配上照片（每步换图），过渡句用 keyword 压在照片上，文字卡只留非用不可的"
+                 | pictured < pictureFloor - 5
+                 ]
       case problems of
         [] -> do
           writeIORef slot (Just (scenes, checked.doubts))
@@ -904,16 +922,16 @@ editSystem env studio =
     , "这部片子只回答一个问题，有一条贯穿全片的线索（见下面的“全片的问题”“线索”）。观众反映以前的片子信息太多、没有主线、各部分串不起来。你的任务是把各部分串成一条主线：观众任何时候都知道片子在回答什么、现在走到了哪一步。"
     , ""
     , "要做的："
-    , "1. cold_open：冷开场，2 到 5 句、约 25 秒，用片中最抓人的一个事实或场景把线索摆出来，最后一句抛出全片的问题。hook 是冷开场字幕条上的一句钩子（不超过 14 字，例如“电表一过三千瓦就断电”），不要写“开篇”。cold_open_images 写 1 到 3 张图（只从下面列出的可用的图里选），冷开场按句分步，每步换一张。"
+    , "1. cold_open：冷开场，2 到 5 句、约 25 秒，用片中最抓人的一个事实或场景把线索摆出来，最后一句抛出全片的问题。开法见播音稿规范第一节：反常、矛盾、流行说法与事实的落差，或者它和观众的关系；不要用“今天我们来聊”“本期节目”开头。hook 是冷开场字幕条上的一句钩子（不超过 14 字，例如“电表一过三千瓦就断电”），不要写“开篇”。cold_open_images 写 1 到 3 张图（只从下面列出的可用的图里选），冷开场按句分步，每步换一张。"
     , "2. chapters：每个部分开头的章节导语，1 到 2 句、合计不超过 " <> tshow (stepChars cfg) <> " 字：先用半句接住上一部分的结论或它抛出的问题，再说这一部分要解决主线上的哪一步（章节卡上已经写了标题与问题，不要照读）。"
     , "3. ending：结尾，3 到 5 句、约 30 秒：回答全片的问题（结论见下面），落回冷开场的线索，最后落在观众需要关注的地方；不加新的事实与数字，不把各部分逐一复述一遍。每句另写 point：这句的要点（不超过 20 字），结尾的画面上逐张显示，每张不同。ending_images 写 1 到 2 张图，结尾开头的几句配这几张照片（例如回到冷开场的画面），免得片尾全是文字卡；要选与上次出现相隔一分钟以上的图。"
     , "4. delete：各部分之间重复的画面，以及离主线太远、删了不影响回答全片问题的枝节画面（写画面编号）；重复的删掉后面的那个，背景交代重复的保留第一次。"
     , "5. rewrites：改顺衔接（尤其是各部分最后一两句与下一部分的接口）、改掉前后矛盾的说法、补上第一次出现时缺的交代（例如政党、机构是什么）、把堆砌的数字改成观众听得懂的说法。写画面编号、第几句（从 1 数）与改后的整句；改写不能加入原句没有的数字。"
     , "冷开场与结尾的句子同样写 refs（材料编号）。全片时长目标 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，误差不超过 7%：太长就多删重复，太短就少删。"
-    , "按播音稿规范写给耳朵听。最后调用一次 submit_edit 交稿；没有通过检查时改正后重交。"
+    , "按后面附的播音稿规范写，尤其是第一节“讲法”。最后调用一次 submit_edit 交稿；没有通过检查时改正后重交。"
     ]
       <> policyLines env.config
-      <> ["", studio.guide]
+      <> ["", studio.guide, "", env.style]
  where
   cfg = env.config.video.deep
 

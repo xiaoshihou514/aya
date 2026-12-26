@@ -2,7 +2,8 @@
 交给看图的模型逐个镜头判断，能用的镜头写进工作台（'Studio' 的 @clips@），素材登记为 @vid-序号@。
 
 片源由真真的 @find-videos@ 决定：原文网页自己的视频、央视《新闻联播》的分条视频（中国大陆的稿件按标题
-与日期匹配）。取片是 @fetch-video@：下载、切镜头、关键帧、文字识别与镜头联络表都在远程机器上做。
+与日期匹配）。这两样都不够时，按资料照片的检索词到维基共享资源找视频，当作地点与背景的资料画面
+（真真按日期标“资料画面”）。取片是 @fetch-video@：下载、切镜头、关键帧、文字识别与镜头联络表都在远程机器上做。
 撰稿只看得到每个镜头的文字说明（'clipLine'），选镜头时写片段编号与镜头编号，镜头类型由程序按看图的
 判断填（'fillCuts'）。
 -}
@@ -11,7 +12,9 @@ module Aya.Video.Footage (
   gatherClips,
 ) where
 
+import Aya.Http (Http)
 import Aya.Log (say, warn)
+import Aya.Search (CommonsFile (..), CommonsVideo (..), searchCommonsVideos)
 import Aya.Runtime (tshow)
 import Aya.Video.Shots
 import Aya.Video.Zz qualified as Zz
@@ -39,6 +42,8 @@ data Want = Want
   -- ^ 给看图的模型的说明：这条稿件讲什么。
   , limit :: Int
   -- ^ 最多取几段。
+  , broll :: [Text]
+  -- ^ 到维基共享资源找资料画面的检索词（地点、场景）；新闻视频不够 @limit@ 段时才找。
   }
 
 -- | @find-videos@ 的一个候选。
@@ -57,9 +62,9 @@ data Candidate = Candidate
 
 {- | 找片、取片、看片。返回看过、至少有一个能用的镜头的片段（已登记进工作台）。
 -}
-gatherClips :: Studio -> Want -> IO [Clip]
-gatherClips studio want
-  | want.limit <= 0 || (null want.pages && null want.titles) = pure []
+gatherClips :: Http -> Studio -> Want -> IO [Clip]
+gatherClips http studio want
+  | want.limit <= 0 || (null want.pages && null want.titles && null want.broll) = pure []
   | otherwise = do
       let day = T.pack (show studio.day)
           requests =
@@ -76,11 +81,49 @@ gatherClips studio want
       if null candidates
         then pure ()
         else say studio.logger ("实拍·" <> want.label <> "：候选 " <> tshow (length candidates) <> " 段，取到 " <> tshow (length fetched) <> " 段，可用 " <> tshow (length kept) <> " 段")
-      mapM_ (\c -> modifyIORef' studio.clips (Map.insert c.key c)) kept
-      pure kept
+      extra <- if length kept >= want.limit then pure [] else commonsClips http studio want (want.limit - length kept)
+      let all' = kept <> extra
+      mapM_ (\c -> modifyIORef' studio.clips (Map.insert c.key c)) all'
+      pure all'
  where
   -- 原文网页自己的视频在前，清晰的在前。
   preference c = (if c.from == "page" then 0 else 1 :: Int, maybe 1 (\h -> if h >= 720 then 0 else 1 :: Int) c.height)
+
+{- | 维基共享资源上的资料画面：每个检索词取最相关的一段，看片时告诉模型这是地点与背景画面、不是当天的现场。
+-}
+commonsClips :: Http -> Studio -> Want -> Int -> IO [Clip]
+commonsClips http studio want n
+  | n <= 0 || null want.broll = pure []
+  | otherwise = do
+      -- 共享资源的检索常答“忙”，排队要等：资料画面只按第一个检索词找一次。
+      found <- fmap concat . mapM search $ take 1 want.broll
+      let picked = take (n + 1) (nubBy (\(_, a) (_, b) -> a.url == b.url) found)
+      fetched <- catMaybes <$> forConcurrently picked \(q, v) ->
+        fetchOne
+          studio
+          want{context = want.context <> "（这段是维基共享资源上的资料画面，检索“" <> q <> "”得到，" <> clipText 60 v.file.description <> "。用作这条的地点与背景画面，不是当天的现场：画面确实是这个地方或这类场景的按 scene 算，别的地方、别的事物算 unrelated）"}
+          Candidate
+            { url = v.url
+            , page = v.file.page
+            , from = "commons"
+            , title = T.replace "_" " " (fromMaybe v.file.title (T.stripPrefix "File:" v.file.title))
+            , credit = "维基共享资源：" <> (if T.null v.file.artist then "佚名" else clipText 24 v.file.artist)
+            , date = v.date
+            , duration = Just v.duration
+            , height = Just (fromIntegral v.file.height)
+            , license = v.file.license
+            , lang = ""
+            }
+      let kept = take n [c | c <- fetched, not (null (usableShots c))]
+      say studio.logger ("实拍·" <> want.label <> "：维基共享资源的资料画面候选 " <> tshow (length picked) <> " 段，可用 " <> tshow (length kept) <> " 段")
+      pure kept
+ where
+  search q = do
+    hits <- searchCommonsVideos http 2 q
+    case hits of
+      Left why -> warn studio.logger ("实拍·" <> want.label <> "：维基共享资源检索视频“" <> q <> "”没有做成：" <> why) >> pure []
+      Right vs -> pure [(q, v) | v <- vs]
+  clipText k t = if T.length t > k then T.take k t <> "…" else t
 
 candidate :: Value -> Maybe Candidate
 candidate o = do

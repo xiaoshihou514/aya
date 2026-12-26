@@ -43,6 +43,7 @@ module Aya.Video.Shots (
   ShotView (..),
   usableShots,
   clipLine,
+  stockClip,
   fillCuts,
   sourceCardProblems,
   citeOriginals,
@@ -86,6 +87,7 @@ module Aya.Video.Shots (
   textRunProblems,
   hintLine,
   limitImageUses,
+  rescueKeywords,
   returnedHint,
   positionalHints,
   staticLimit,
@@ -517,7 +519,7 @@ clipLine c =
   kindName = \case
     "interview" -> "采访"
     _ -> "现场"
-  flagged s = if null s.flags then "" else "，" <> T.intercalate "、" s.flags
+  flagged s = (if null s.flags then "" else "，" <> T.intercalate "、" s.flags) <> (if s.end - s.start >= 12 then "，长镜头：可以用 in、out（片段里的秒数）截出几段分开用" else "")
 
 {- | 检查并补全实拍画面（@footage@、@tv@）的镜头：素材必须是 @allowed@ 里的片段、镜头必须是看过判为能用的，
 @type@ 按看图的判断填（撰稿不用写）；低清片段只能放进 @tv@。返回改过的画面数据与问题。
@@ -662,11 +664,16 @@ hintsOf v =
   ]
 
 {- | 交稿检查时退回给撰稿的提示代码。小图（@image-small@）只作提醒：撰稿多半没有别的图可换。
+实拍不在开头（@footage-first@）也只作提醒：新闻视频放在开头由 aya 自己查，维基共享资源的资料画面放在中间是对的。
 模板连用（@template-run@）只有连着的是文字卡时才退回（见 'checkScenes'）：连着几条照片新闻是常态，
 连着一分钟的文字卡不行。
 -}
 returnedHints :: [Text]
-returnedHints = ["figure-is-date", "timeline-short", "voices-single", "anchor-empty", "anchor-repeat", "lower-third-label", "image-repeat-60s", "static-card", "footage-first", "footage-caption", "footage-held"]
+returnedHints = ["figure-is-date", "timeline-short", "voices-single", "anchor-empty", "anchor-repeat", "lower-third-label", "image-repeat-60s", "static-card", "footage-caption", "footage-held"]
+
+-- | 维基共享资源上的资料画面（不是新闻视频）：不要求放在一条新闻的第一个画面。
+stockClip :: Clip -> Bool
+stockClip c = "维基共享资源" `T.isPrefixOf` c.credit
 
 -- | 非文字画面的模板（与真真的节奏指标相同）。
 visualTemplates :: [Text]
@@ -718,6 +725,30 @@ returnedHint templates h
 -}
 positionalHints :: [Text]
 positionalHints = ["template-run", "image-repeat-60s", "anchor-repeat"]
+
+{- | 关键词卡要叠在实拍、照片或卫星影像上。前面的照片在看图校对或限次时换成了主持卡（或撰稿本来就没放对）时，
+这张关键词卡改成主持卡，配音原样保留：定稿校验不通过时会整张去掉画面，连同这几句配音一起丢掉。
+-}
+rescueKeywords :: Storyboard -> Storyboard
+rescueKeywords sb = withScenes (snd (mapAccumL fix ("要点", Nothing) sb.scenes)) sb
+ where
+  under = ["story", "footage", "tv", "montage", "collage", "satellite"]
+  fix (section, prev) s =
+    let section' = fromMaybe section (sectionOf s)
+        orphan = s.template == "keyword" && maybe True (`notElem` under) prev
+        s'
+          | orphan = s{template = "anchor", payload = object ["section" .= fitText 10 section', "text" .= fitText 60 (keywordText s)], steps = 1, motion = Nothing}
+          | otherwise = s
+     in ((section', Just s.template), s')
+  keywordText s = case s.payload of
+    Object o | Just (String t) <- KeyMap.lookup "text" o, not (T.null t) -> t
+    _ -> T.concat (take 1 [l.text | l <- s.sentences])
+  sectionOf s = case s.payload of
+    Object o
+      | s.template == "segment", Just (String n) <- KeyMap.lookup "name" o -> Just n
+      | s.template == "chapter", Just (String n) <- KeyMap.lookup "title" o -> Just n
+      | s.template == "anchor", Just (String n) <- KeyMap.lookup "section" o, not (T.null n) -> Just n
+    _ -> Nothing
 
 {- | 同一张图全片最多用两次（真真的规定）。按先后数，照片画面里超出的图去掉（主图超出时由这个画面的下一张
 图接替）；画面只剩超出的图时原样留着，交给校验。别的模板用到的图只计数。

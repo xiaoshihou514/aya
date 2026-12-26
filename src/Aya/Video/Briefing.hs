@@ -47,16 +47,20 @@ data Pick = Pick
   { articleId :: Text
   , seconds :: Double
   , angle :: Text
-  , imageQuery :: Text
+  , imageQueries :: [Text]
   -- ^ 原文网页的图不够时到维基共享资源找资料照片的检索词。
   }
   deriving stock (Show)
 
 instance FromJSON Pick where
-  parseJSON = withObject "Pick" \o -> Pick <$> o .: "article_id" <*> o .: "seconds" <*> o .:? "angle" .!= "" <*> o .:? "image_query" .!= ""
+  parseJSON = withObject "Pick" \o -> Pick <$> o .: "article_id" <*> o .: "seconds" <*> o .:? "angle" .!= "" <*> (queriesOf <$> o .:? "image_queries" <*> o .:? "image_query")
 
 instance ToJSON Pick where
-  toJSON p = object (["article_id" .= p.articleId, "seconds" .= p.seconds] <> ["angle" .= p.angle | not (T.null p.angle)] <> ["image_query" .= p.imageQuery | not (T.null p.imageQuery)])
+  toJSON p = object (["article_id" .= p.articleId, "seconds" .= p.seconds] <> ["angle" .= p.angle | not (T.null p.angle)] <> ["image_queries" .= p.imageQueries | not (null p.imageQueries)])
+
+-- | 资料照片的检索词：新写法是 @image_queries@（几个），旧的串联单只有一个 @image_query@。
+queriesOf :: Maybe [Text] -> Maybe Text -> [Text]
+queriesOf many one = take 3 (filter (not . T.null) (map T.strip (fromMaybe [] many <> maybe [] pure one)))
 
 data Rundown = Rundown
   { theme :: Text
@@ -93,14 +97,14 @@ instance ToJSON Rundown where
 data Limits' = Limits' {lead :: (Double, Double), others :: (Double, Double), count :: (Int, Int)}
 
 topLimits, boardLimits, briefLimits, worldLimits :: Limits'
-topLimits = Limits'{lead = (60, 100), others = (40, 70), count = (3, 5)}
-boardLimits = Limits'{lead = (30, 55), others = (30, 55), count = (3, 5)}
+topLimits = Limits'{lead = (90, 150), others = (50, 90), count = (3, 4)}
+boardLimits = Limits'{lead = (35, 60), others = (35, 60), count = (2, 4)}
 briefLimits = Limits'{lead = (6, 10), others = (6, 10), count = (3, 4)}
-worldLimits = Limits'{lead = (25, 45), others = (25, 45), count = (1, 2)}
+worldLimits = Limits'{lead = (30, 50), others = (30, 50), count = (1, 2)}
 
 -- | 程序生成的部分（片头、头版与提要、四段的段落转场、评论、预告与结束）大约占的秒数。
 fixedSeconds :: Double
-fixedSeconds = 8 + 30 + 4 * 3 + 22 + 16
+fixedSeconds = 8 + 30 + 4 * 3 + 17 + 16
 
 -- | 一步的配音最多几个字：按每秒约 3.8 字留点余量，估计的秒数超过 12 秒文字卡就算静止。
 stepChars :: BriefingConfig -> Int
@@ -137,7 +141,7 @@ makeBriefing env studio edition frontPage = do
         batches =
           topBatches
             <> [ Batch "各版要点" 0 [Segment "boards" "各版要点" (map Story rundown.boards)]
-               , Batch "快讯与国际视野" 0 [Segment "briefs" "快讯" (map Brief rundown.briefs <> [Brief (Pick r 9 "" "") | r <- reserveBriefs]), Segment "world" "国际视野" (map Story rundown.world)]
+               , Batch "快讯与国际视野" 0 [Segment "briefs" "快讯" (map Brief rundown.briefs <> [Brief (Pick r 9 "" []) | r <- reserveBriefs]), Segment "world" "国际视野" (map Story rundown.world)]
                ]
     results <- forConcurrently batches \batch -> runBatch env studio edition rundown.theme teaserSet (Map.fromList [(r, ()) | r <- reserveBriefs]) batch
     (closing, closingReport) <- wait closingJob
@@ -182,14 +186,14 @@ rundownSystem env target =
     , "· 要闻段按主线排：第一条之后，与它相关的稿件紧跟着放，观众听得出它们是一件事的几个侧面；不相关的放后面。"
     , "· 要闻、各版要点与国际视野的每条写 angle（不超过 30 字）：这条新闻和主线的关系，或者它对观众意味着什么；撰稿据此写一句“为什么值得关心”。"
     , "· 宁少勿多：凑不进主线、对观众又没有实际影响的例行新闻（会见、致电、表态）宁可不选。每条的秒数按画面撑得住的长度给：配图少的稿件不要给长时间。"
-    , "· 要闻、各版要点与国际视野的每条写 image_query：原文网页的图不够时，到维基共享资源（Wikimedia Commons）找资料照片的检索词，用英文或当地文字，写具体的地方、建筑、设施或人物（例如“Bank of Japan head office”“Tashkent”），不写抽象概念，不找地图；不要检索中国的机构、会议与官员（同名照片多是台湾当局的）。"
+    , "· 要闻、各版要点与国际视野的每条写 image_queries（2 到 3 个）：到维基共享资源（Wikimedia Commons）找资料照片的检索词，用英文或当地文字。第一个写这条新闻的主体：具体的人物、建筑、设施（例如“Bank of Japan head office”“Toktogul Dam”）；后面写地点与场景，给背景与过渡句配画面（例如“Bishkek street winter”“Sapporo snow”“Jakarta commuter train”）。不写抽象概念，不找地图；不要检索中国的机构、会议与官员（同名照片多是台湾当局的）。节目的画面以照片与实拍为主，几秒一换，这些检索词决定了撰稿手里有多少张图。"
     , ""
     , "节目按先后分这几段："
     , "1. 片头、头版与提要（程序生成）：主播说出今日主线，提要是本期最重要的三条，一条一句。"
-    , "2. 要闻（top）：第一条是全报头条（60 到 100 秒），再选 2 到 4 条（各 40 到 70 秒）。"
-    , "3. 各版要点（boards）：从" <> T.intercalate "、" middleBoards <> "等版里选 3 到 5 条（各 30 到 55 秒），一般是该版头条，也可以换成本版更重要、更适合电视的一篇；不必每版都选。"
+    , "2. 要闻（top）：第一条是全报头条（90 到 150 秒，讲成一个有来龙去脉的小故事），再选 2 到 3 条（各 50 到 90 秒）。"
+    , "3. 各版要点（boards）：从" <> T.intercalate "、" middleBoards <> "等版里选 2 到 4 条（各 35 到 60 秒），一般是该版头条，也可以换成本版更重要、更适合电视的一篇；不必每版都选。"
     , "4. 快讯（briefs）：3 到 4 条，每条 6 到 10 秒，只说一两句（快讯列表是文字画面，全段不要超过 40 秒）。"
-    , "5. 国际视野（world）：从" <> T.intercalate "、" outerBoards <> "版选 1 到 2 条（各 25 到 45 秒）。"
+    , "5. 国际视野（world）：从" <> T.intercalate "、" outerBoards <> "版选 1 到 2 条（各 30 到 50 秒）。"
     , "6. 本报评论、深度报告预告与结束语（程序与另一位撰稿完成）。"
     , ""
     , "时长：程序生成的部分约 " <> tshow (round fixedSeconds :: Int) <> " 秒；四段稿件的秒数合计约 " <> tshow (round (target - fixedSeconds) :: Int) <> " 秒，全片 " <> tshow (round target :: Int) <> " 秒，误差不超过 5%。"
@@ -241,7 +245,7 @@ rundownTool env edition target slot =
         pure (stopResult ("已收到串联单，稿件部分共 " <> tshow (round (rundownSeconds rundown) :: Int) <> " 秒。"))
       problems -> pure (problemsResult problems)
  where
-  pick text = S.obj [("article_id", S.Required (S.strDesc "稿件编号")), ("seconds", S.Required (S.num S.defaultNumberOptions{S.numberAnnotations = annotated "秒数"})), ("angle", S.Optional (S.strDesc "这条与今日主线的关系或对观众的意义，不超过 30 字（快讯不写）")), ("image_query", S.Optional (S.strDesc "到维基共享资源找资料照片的检索词（英文或当地文字，具体的地方、建筑、人物；快讯不写）"))] S.defaultObjectOptions{S.objAnnotations = annotated text}
+  pick text = S.obj [("article_id", S.Required (S.strDesc "稿件编号")), ("seconds", S.Required (S.num S.defaultNumberOptions{S.numberAnnotations = annotated "秒数"})), ("angle", S.Optional (S.strDesc "这条与今日主线的关系或对观众的意义，不超过 30 字（快讯不写）")), ("image_queries", S.Optional (S.arr (S.strDesc "检索词") S.defaultArrOptions{S.arrAnnotations = annotated "到维基共享资源找资料照片的检索词，2 到 3 个（英文或当地文字：先写主体人物、建筑、设施，再写地点与场景；快讯不写）"}))] S.defaultObjectOptions{S.objAnnotations = annotated text}
   list text = S.arr (pick text) S.defaultArrOptions{S.arrAnnotations = annotated text}
   schema =
     objectOf
@@ -264,6 +268,7 @@ rundownProblems config edition target r =
     <> [ "要写 theme（今日主线，一句话）" | T.null (T.strip r.theme) ]
     <> [ "theme 有 " <> tshow (T.length r.theme) <> " 字，不超过 40 字" | T.length r.theme > 40 ]
     <> [ p.articleId <> " 要写 angle（与主线的关系或对观众的意义）" | p <- r.top <> r.boards <> r.world, T.null (T.strip p.angle) ]
+    <> [ p.articleId <> " 要写 2 到 3 个 image_queries（主体一个，地点与场景一两个）" | config.video.briefing.commonsImages > 0, p <- r.top <> r.boards <> r.world, length p.imageQueries < 2 ]
     <> [ p.articleId <> " 的 angle 有 " <> tshow (T.length p.angle) <> " 字，不超过 30 字" | p <- r.top <> r.boards <> r.world, T.length p.angle > 36 ]
     <> [ "稿件 " <> i <> " 出现了不止一次（每篇只能在一段里）" | i <- duplicates everything ]
     <> [ "候补 " <> i <> " 已经在串联单里" | i <- r.reserves, i `elem` everything ]
@@ -306,7 +311,7 @@ defaultRundown config edition _ =
     , teasers = take 3 (map (.articleId) (top <> boards <> world))
     , top
     , boards
-    , briefs = [Pick i 9 "" "" | i <- take 4 briefIds]
+    , briefs = [Pick i 9 "" [] | i <- take 4 briefIds]
     , world
     , reserves = take 2 (drop 4 briefIds)
     }
@@ -315,10 +320,10 @@ defaultRundown config edition _ =
   (front, rest) = case edition.sections of
     s : more -> (s.articles, more)
     [] -> ([], [])
-  top = zipWith (\k a -> Pick a.articleId (if k == 0 then 100 else 60) "" "") [0 :: Int ..] (take 4 front)
+  top = zipWith (\k a -> Pick a.articleId (if k == 0 then 100 else 60) "" []) [0 :: Int ..] (take 4 front)
   middle = [s | s <- rest, s.board `notElem` outerNames]
-  boards = take 4 [Pick a.articleId 45 "" "" | s <- middle, a : _ <- [filter (not . isBrief) s.articles]]
-  world = take 2 [Pick a.articleId 40 "" "" | s <- rest, s.board `elem` outerNames, a <- s.articles, not (isBrief a)]
+  boards = take 4 [Pick a.articleId 45 "" [] | s <- middle, a : _ <- [filter (not . isBrief) s.articles]]
+  world = take 2 [Pick a.articleId 40 "" [] | s <- rest, s.board `elem` outerNames, a <- s.articles, not (isBrief a)]
   taken = map (.articleId) (top <> boards <> world)
   briefIds = map (.articleId) (sortOn (Down . (.importance)) [a | s <- edition.sections, a <- s.articles <> s.reserve, isBrief a, a.articleId `notElem` taken])
 
@@ -410,8 +415,8 @@ runBatch :: Env -> Studio -> Edition -> Text -> [Text] -> Map.Map Text () -> Bat
 runBatch env studio edition theme teaserIds reserveSet batch@(Batch label _ segments) = do
   let cfg = env.config.video.briefing
       storyIds = [p.articleId | Segment _ _ es <- segments, Story p <- es]
-      queries = Map.fromList [(p.articleId, T.strip p.imageQuery) | Segment _ _ es <- segments, Story p <- es]
-  (gallery0, footage) <- concurrently (gatherImages env studio edition queries storyIds) (gatherFootage env studio edition storyIds)
+      queries = Map.fromList [(p.articleId, filter (not . T.null) (map T.strip p.imageQueries)) | Segment _ _ es <- segments, Story p <- es]
+  (gallery0, footage) <- concurrently (gatherImages env studio edition queries storyIds) (gatherFootage env studio edition queries storyIds)
   originals <- gatherOriginals env studio edition storyIds
   -- 撰稿之前先看图：不能播的不给撰稿，能播的写上图里是什么。
   keep <- screened studio (nub [k | ps <- Map.elems gallery0, (k, _) <- ps])
@@ -442,15 +447,17 @@ data Shelf = Shelf
   , originals :: Map.Map Text [(Text, Text, Text)]
   }
 
-{- | 给要写成镜头的稿件找实拍：原文网页自己的视频，另按本报标题与中文原文的标题匹配央视《新闻联播》的分条视频。
+{- | 给要写成镜头的稿件找实拍：原文网页自己的视频，另按本报标题与中文原文的标题匹配央视《新闻联播》的分条视频；
+都不够时按编导写的检索词到维基共享资源找资料画面。
 -}
-gatherFootage :: Env -> Studio -> Edition -> [Text] -> IO (Map.Map Text [Clip])
-gatherFootage env studio edition ids =
+gatherFootage :: Env -> Studio -> Edition -> Map.Map Text [Text] -> [Text] -> IO (Map.Map Text [Clip])
+gatherFootage env studio edition queries ids =
   Map.fromList <$> forConcurrently ids \i -> case Map.lookup i index of
     Nothing -> pure (i, [])
     Just (_, a) -> do
       clips <-
         gatherClips
+          env.http
           studio
           Want
             { label = i
@@ -458,6 +465,8 @@ gatherFootage env studio edition ids =
             , titles = nub (a.headline : [c.title | c <- take 3 a.sources, chinese c.title, T.length c.title <= 60])
             , context = a.headline <> "。" <> clip 200 a.lead
             , limit = env.config.video.briefing.footageClips
+            , -- 地点与场景的检索词在前（第一个检索词是主体人物、机构，找视频不如找照片）。
+              broll = let qs = Map.findWithDefault [] i queries in drop 1 qs <> take 1 qs
             }
       pure (i, clips)
  where
@@ -480,39 +489,44 @@ gatherOriginals env studio edition ids = do
  where
   index = articleIndex edition
 
-{- | 给要写成镜头的稿件找图（E2）：依次从前两个原文网页找，找到两张大图为止。找到大图时不再给本报的
-配图（多半就是同一个网页的同一张图，只是小一些）；找不到时本报的配图放在前面。
-返回稿件编号到（素材编号，给撰稿看的一行说明）。
+{- | 给要写成镜头的稿件找图（E2）：依次从前三个原文网页找，找到四张大图为止。找到大图时不再给本报的
+配图（多半就是同一个网页的同一张图，只是小一些）；找不到时本报的配图放在前面。然后按编导写的几个检索词
+到维基共享资源补资料照片（地点、设施、人物），放在新闻照片后面：画面以照片为主、几秒一换，只靠原文网页
+的一两张图撑不住。返回稿件编号到（素材编号，给撰稿看的一行说明）。
 -}
-gatherImages :: Env -> Studio -> Edition -> Map.Map Text Text -> [Text] -> IO (Map.Map Text [(Text, Text)])
+gatherImages :: Env -> Studio -> Edition -> Map.Map Text [Text] -> [Text] -> IO (Map.Map Text [(Text, Text)])
 gatherImages env studio edition queries ids =
   Map.fromList <$> forConcurrently ids \i -> case Map.lookup i index of
     Nothing -> pure (i, [])
     Just (_, a) -> do
-      found <- search [] (take 2 a.sources)
+      found <- search [] (take 3 a.sources)
       let large = [f | f <- found, not f.small]
           paper = [("img-" <> a.articleId, "img-" <> a.articleId <> "：本报配图，署名 " <> pic.credit) | Just pic <- [a.image]]
           listed f = (f.key, foundLine f)
           own = if null large then paper <> map listed found else map listed large
-      -- 原文网页的大图不到两张时，按编导的检索词到维基共享资源补资料照片（放在后面，先用新闻照片）。
-      extra <- case Map.findWithDefault "" i queries of
-        q | length own < 2, not (T.null q), cfg.commonsImages > 0 -> do
-          hits <- commonsPhotos env.http studio cfg.commonsImages q
-          case hits of
-            Left why -> do
-              warn studio.logger ("维基共享资源检索“" <> q <> "”没有做成：" <> why)
-              pure []
-            Right fs -> pure [(f.key, "资料照片：" <> foundLine f) | f <- fs, not f.small]
-        _ -> pure []
-      pure (i, own <> extra)
+      extra <-
+        if cfg.commonsImages <= 0
+          then pure []
+          else concat <$> forM (Map.findWithDefault [] i queries) \q -> do
+            hits <- commonsPhotos env.http studio cfg.commonsImages q
+            case hits of
+              Left why -> do
+                warn studio.logger ("维基共享资源检索“" <> q <> "”没有做成：" <> why)
+                pure []
+              Right fs -> pure [(f.key, "资料照片（检索“" <> q <> "”）：" <> foundLine f) | f <- fs, not f.small]
+      pure (i, nubOn fst (own <> extra))
  where
   cfg = env.config.video.briefing
   index = articleIndex edition
+  nubOn f = go []
+   where
+    go _ [] = []
+    go seen (x : xs) = if f x `elem` seen then go seen xs else x : go (f x : seen) xs
   search acc [] = pure acc
   search acc (c : rest)
-    | length [f | f <- acc, not f.small] >= 2 = pure acc
+    | length [f | f <- acc, not f.small] >= 4 = pure acc
     | otherwise = do
-        outcome <- findImages studio (object ["url" .= c.url, "media" .= c.media, "date" .= show studio.day, "max" .= (3 :: Int)])
+        outcome <- findImages studio (object ["url" .= c.url, "media" .= c.media, "date" .= show studio.day, "max" .= (4 :: Int)])
         case outcome of
           Right (found, _) -> search (acc <> [f | f <- found, f.key `notElem` map (.key) acc]) rest
           Left _ -> search acc rest
@@ -530,12 +544,13 @@ writerSystem env studio =
     , "· 同一段里相邻两条有关联时，后一条的第一句可以接上前一条（例如“同一天，……”“与此相关，……”）；没有关联不要硬接。"
     , ""
     , "写法："
-    , "1. 按后面附的播音稿规范写给耳朵听，不照读报纸原文。每条的第一句就是这条新闻最重要的事实（导语），之后按倒金字塔展开。"
+    , "1. 按后面附的播音稿规范写，尤其是第一节“讲法”：像一个懂行的人讲给朋友听，不照读报纸原文，不写成通稿。每条的头一两句交代最重要的事实，但要说成能抓住人的话：一个反差、一个具体的场景，或者它和观众的关系（例如“日本两大航空公司一天取消了117个航班，偏偏赶上返乡最挤的一天”）。之后不按倒金字塔堆细节，按“发生了什么、为什么、意味着什么”讲：替观众问一句“为什么”“这意味着什么”，再回答；关键数字配一个材料里的参照；有具体的人和地方就用上。"
     , "2. 篇幅按分配的秒数写，大约每秒 4.3 个字，误差不超过 15%（程序按 20% 卡）。快讯每条只说一两句，不超过 " <> tshow (briefChars cfg) <> " 字。"
-    , "3. 事实只能来自所给稿件（标题、导语、主体、背景与来源说明）：数字、日期、人名、引语与稿件一致，不另加评论与判断。程序会逐句核对句中的数字，稿件里没有的数字会被退回。"
-    , "4. 镜头：每条 1 到 3 个，60 秒以上的稿件 3 到 6 个（一步只有十来秒，长稿件要多分几步、多几个镜头）。电视靠画面说话：稿件下面列着可用配图的，第一个镜头必须是 story 照片画面——title 是屏幕标题（不超过 14 字，写这条新闻的要点，不要写段名），place 写地点（取电头里的城市），image 写配图编号；分 2 到 3 步时每步换一张不同的图（第 2、3 步的图写进 images，句子写 step）。同一条稿件的图不够时，后面的镜头改用 figures、quote 或 anchor，不要把同一张图再用一次。标着“小图”的尽量不用。连续的文字画面（数字卡、主持卡、引语都算，跨稿件也算）不超过 45 秒：长稿件把照片镜头放在中间，或在中间加一张图表。各版要点的最后一条稿件以照片画面收尾（后面接着快讯列表）。"
+    , "3. 事实只能来自所给稿件（标题、导语、主体、背景与来源说明）：数字、日期、人名、引语与稿件一致。可以把稿件里的事实连起来解释原因与影响，但不加稿件里没有依据的评论与推测。程序会逐句核对句中的数字，稿件里没有的数字会被退回（比较用的数字也一样）。"
+    , "4. 镜头：画面以真实的画面为主。我们学的那几位作者，屏幕上几乎一直是实拍与照片，几秒一换，文字只在字幕里；文字卡（anchor、figures、quote）是没有画面时的退路，不是主角。每条稿件按这个次序配：有实拍先用 footage；然后是 story 照片，分 2 到 3 步、每步换一张不同的图（第 2、3 步的图写进 images，句子写 step）；同一事件有三四张照片时用 montage 快速连切；没有专门画面的过渡句用 keyword 把关键词压在前一个照片上。title 是屏幕标题（不超过 14 字，写这条新闻的要点，不要写段名），place 写地点（取电头里的城市），image 写配图编号。标着“资料照片”的是维基共享资源上这个地方、设施或人物的照片，可以配背景、地点与过渡的句子，但不要拿它当成新闻现场来讲。镜头数按画面算：60 秒以上的稿件一般 4 到 8 个。同一条稿件不要把同一张图用两次；标着“小图”的尽量不用。"
+    , "   文字卡要少：一条稿件里 anchor、figures、quote 合计不超过这条稿件时长的三分之一（有三张以上可用的图或实拍时程序会查）。关键数字先考虑放在画面上（footage 的 figure，或者紧接照片的 keyword，例如“取消117个航班”），几个数字要对比时才用 figures 数字卡。连续的文字画面（数字卡、主持卡、引语都算，跨稿件也算）不超过 45 秒。各版要点的最后一条稿件以照片画面收尾（后面接着快讯列表）。"
     , "   关键数字可以加 figures 数字卡：value 只写数量（金额、比例、人数、次数等，连同单位），不写日期、年份，也不写不含数字的文字；evidence 从稿件里逐字摘出含这个数字的一段。分量重的直接引语可以用 quote 引语卡（evidence 同样逐字摘自稿件，读引语的那一句 voice 写 quote）。没有配图的稿件用 anchor 文字卡（section 写本段名，text 写这条新闻的要点），配合 figures、quote。"
-    , "5. 画面节奏：一个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字；超过时把 story 分成 2 到 3 步，或者拆成几个镜头。文字卡（anchor、figures、quote）的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次（提要的缩略图也算一次），60 秒内不能重复。"
+    , "5. 画面节奏：一个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字；超过时把 story 分成 2 到 3 步、每步换图，或者拆成几个镜头：一张照片停七八秒就该换了。文字卡（anchor、figures、quote）的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次（提要的缩略图也算一次），60 秒内不能重复。"
     , "   实拍：稿件下面列着“可用实拍”的，第一个镜头用 footage（全屏实拍）：cuts 列 1 到 4 个镜头，每个写 clip（片段编号）与 shot（镜头编号），只选列出的镜头，全景、中景、近景依次接，每个镜头放 2.5 到 5 秒（看列出的起止时间，镜头不够长就多接一个）；一步一个镜头，配音按步分开（句子写 step）。标着“低清”的片段只能用 tv（小电视）。footage 的 title 是屏幕标题（不超过 14 字），figure 可以叠一个关键数字。照片多的稿件可以用 montage（同一事件 3 到 4 张照片快速连切）。story 的横幅照片有前景、背景层次时可以写 motion: parallax（景深视差），人像特写不用。"
     , "   原文卡：稿件下面列着“可以用 source-card 逐字摘录的原文”的，原话或关键数字本身有分量时可以用 source-card（一批最多一张，不是每条都要用）：paragraphs 从原文里逐字摘一两段（不翻译、不改写，合计不超过 200 字或 120 个词），highlight 是其中要划出的那一句（逐字），title 照抄原文标题（超过 60 字的只抄前半句），media 写媒体名，lang 写原文语言（ja、ko、en、zh……），points 写一到三条中文要点（逐条出现，配音分步对应）。没有列出原文的稿件不能用。"
     , "   过渡句可以用 keyword（关键词叠在前一个画面上，停 2 到 4 秒，配一句短配音），只能紧接在 story、footage、montage 后面，代替主持卡。"
@@ -581,7 +596,7 @@ writerPrompt edition theme shelf teaserIds reserveSet (Batch label offset segmen
                 (Story _, []) -> "没有配图" <> (if null a.sources then "" else "；来源网页：" <> T.intercalate "、" (map (.url) (take 2 a.sources)))
                 (Story _, pictures) -> T.intercalate "\n" ("可用配图：" : ["- " <> line | (_, line) <- pictures])
             , case (entry, Map.findWithDefault [] p.articleId shelf.footage) of
-                (Story _, clips@(_ : _)) -> T.intercalate "\n" ("可用实拍（第一个镜头用 footage，低清的用 tv；cuts 写 clip 与 shot）：" : ["- " <> clipLine c | c <- clips])
+                (Story _, clips@(_ : _)) -> T.intercalate "\n" ("可用实拍（新闻视频放在第一个镜头；署名“维基共享资源”的是地点与背景的资料画面，放在讲背景、地点的地方，不当作当天的现场；低清的用 tv；cuts 写 clip 与 shot）：" : ["- " <> clipLine c | c <- clips])
                 _ -> ""
             , case (entry, Map.findWithDefault [] p.articleId shelf.originals) of
                 (Story _, texts@(_ : _)) -> T.intercalate "\n" ("可以用 source-card 逐字摘录的原文（只能从这里摘）：" : concat [["[" <> key <> "] " <> media, clip 1200 t] | (key, media, t) <- texts])
@@ -640,7 +655,7 @@ segmentTool env studio shelf teaserIds reserveSet (Batch _ _ segments) slot =
           then (\(a, b) -> (Just a, b)) <$> concurrently (check scenes) (if null teaserProbe then pure Nothing else Just <$> check teaserProbe)
           else pure (Nothing, Nothing)
       let probeProblems = maybe [] (\c -> [p | p <- c.problems, not (any (`T.isPrefixOf` p) (map hintLine c.returnedLint))]) probed
-          problems = structural <> pictureProblems written <> numberProblems written <> probeProblems <> maybe [] (\c -> c.problems <> lengthProblems c written <> runProblems c written <> tailProblems c written) checked
+          problems = structural <> pictureProblems written <> numberProblems written <> probeProblems <> maybe [] (\c -> c.problems <> lengthProblems c written <> runProblems c written <> tailProblems c written <> cardShareProblems c written) checked
       case problems of
         [] -> do
           writeIORef slot (Just written)
@@ -682,12 +697,26 @@ segmentTool env studio shelf teaserIds reserveSet (Batch _ _ segments) slot =
       <> [ i <> " 有可用实拍（" <> T.intercalate "、" (map (.key) clips) <> "），第一个镜头要用 footage（低清的用 tv）"
          | w <- written
          , (i, _, scenes) <- w.stories
-         , let clips = Map.findWithDefault [] i shelf.footage
+         , let clips = filter (not . stockClip) (Map.findWithDefault [] i shelf.footage)
          , not (null clips)
          , case scenes of
              first : _ -> first.template `notElem` ["footage", "tv"]
              [] -> True
          ]
+  -- 文字卡的占比：有三张以上可用的图或实拍时，一条稿件里主持卡、数字卡、引语卡合计不超过三分之一。
+  cardShareProblems checked written =
+    [ i <> " 的文字卡（" <> T.intercalate "、" (nub [sc.template | sc <- scenes, isCard sc]) <> "）约 " <> tshow (round cards :: Int) <> " 秒，占这条的 " <> tshow (round (100 * cards / total) :: Int) <> "%，不超过三分之一：把要点改成照片画面加 keyword 关键词，数字放进 footage 的 figure，或多分几步换图"
+    | w <- written
+    , (i, _, scenes) <- w.stories
+    , length (Map.findWithDefault [] i gallery) + 2 * length (Map.findWithDefault [] i shelf.footage) >= 3
+    , let secs sc = Map.findWithDefault 0 sc.sceneId checked.seconds
+          total = sum (map secs scenes)
+          cards = sum [secs sc | sc <- scenes, isCard sc]
+    , total > 0
+    , cards > total / 3 + 3
+    ]
+   where
+    isCard sc = sc.template `elem` ["anchor", "figures", "quote"]
   -- 连续的文字画面（E1）：这一批有图可用时，稿件的画面里连续文字不超过 45 秒（全片的目标是 60 秒，
   -- 段落转场与快讯列表也是文字画面，要留余地）。
   runProblems checked written =
@@ -922,14 +951,14 @@ closingSystem env studio =
   T.unlines $
     [ "你是幻想乡新闻社《東亞視界》视频部的撰稿，为电视新闻简报写末尾的两段：本报评论与深度报告预告。主播的角色是 anchor。"
     , ""
-    , "1. 本报评论：用 commentary 画面转述本期本报评论的论点。title 写评论标题（不超过 20 字，可以压缩原标题）；points 写 1 到 3 条论点（每条不超过 40 字）；lines 是主播的配音，约 20 秒、85 字，分两步：第 1 步的句子 step 写 1，第 2 步写 2，每一步合计不超过约 " <> tshow (stepChars cfg) <> " 字（" <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，画面不能长时间不动）。第一句说明这是本报评论员文章的观点，例如“本报今天发表评论员文章认为……”。只转述评论自己的论点与理由，不另立论，不加评论没有的事实。"
+    , "1. 本报评论：用 commentary 画面转述本期本报评论的论点。title 写评论标题（不超过 20 字，可以压缩原标题）；points 写 1 到 3 条论点（每条不超过 40 字）；lines 是主播的配音，约 " <> tshow (round (2 * cfg.maxSceneSeconds) :: Int) <> " 秒、" <> tshow (2 * stepChars cfg) <> " 字以内，分两步：第 1 步的句子 step 写 1，第 2 步写 2，每一步合计不超过约 " <> tshow (stepChars cfg) <> " 字（" <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，画面不能长时间不动）。第一句说明这是本报评论员文章的观点，例如“本报今天发表评论员文章认为……”。只转述评论自己的论点与理由，不另立论，不加评论没有的事实。"
     , "2. 预告（preview）：一两句，预告随后播出的深度报告讲什么，约 10 秒；preview_title 是预告画面上的一句标题，不超过 14 字。"
-    , "按播音稿规范写给耳朵听。最后调用 submit_closing 交稿；没有通过检查时改正后重交。"
+    , "按后面附的播音稿规范写。最后调用 submit_closing 交稿；没有通过检查时改正后重交。"
     , ""
     , catalogFor studio.catalog ["commentary"]
     ]
       <> policyLines env.config
-      <> ["", studio.guide]
+      <> ["", studio.guide, "", env.style]
  where
   cfg = env.config.video.briefing
 
@@ -1025,7 +1054,7 @@ assemble env edition rundown frontPage segments closing credit =
     , assets = Map.empty
     , scenes =
         [opening]
-          <> [frontScene | Just _ <- [frontPage]]
+          <> concat [frontScenes | Just _ <- [frontPage]]
           <> [teaserScene | not (null teaserItems)]
           <> concatMap writtenScenes segments
           <> maybe [] pure closing.commentary
@@ -1046,7 +1075,14 @@ assemble env edition rundown frontPage segments closing credit =
       "opening"
       (object ["program" .= cfg.program, "subtitle" .= ("星期" <> weekday)])
       ([spokenLine ("各位观众早上好，这里是東亞視界" <> cfg.program <> "。本节目由人工智能生成。")] <> concat [[spokenLine todayLine, spokenLine themeLine] | isNothing frontPage])
-  frontScene = scene "front" "front-page" (object ["page" .= frontPage, "caption" .= ("本期头版" :: Text)]) [spokenLine todayLine, spokenLine themeLine]
+  -- 头版画面只有一步：日期加主线超过一步的上限时，主线另起一张大字卡（像参考作品的关键词卡）。
+  frontScenes
+    | fromIntegral (T.length todayLine + T.length themeLine) / 4.2 <= boardLimit cfg.maxSceneSeconds - 0.5 =
+        [scene "front" "front-page" (object ["page" .= frontPage, "caption" .= ("本期头版" :: Text)]) [spokenLine todayLine, spokenLine themeLine]]
+    | otherwise =
+        [ scene "front" "front-page" (object ["page" .= frontPage, "caption" .= ("本期头版" :: Text)]) [spokenLine todayLine]
+        , scene "theme" "anchor" (object ["section" .= ("今日主线" :: Text), "text" .= fitText 60 (T.strip rundown.theme)]) [spokenLine themeLine]
+        ]
   -- 今日主线：编导写的一句话，主播在头版画面上说出来；没有时照旧引出提要。
   themeLine = case T.strip rundown.theme of
     "" -> "先来看今天报纸的主要内容。"
