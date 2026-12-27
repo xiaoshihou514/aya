@@ -291,11 +291,11 @@ partKinds :: [Text]
 partKinds = ["由头", "背景", "各方", "影响", "前景", "其他"]
 
 visualKinds :: [Text]
-visualKinds = ["footage", "tv", "story", "montage", "collage", "satellite", "source-card", "keyword", "figures", "chart", "timeline", "quote", "voices", "anchor"]
+visualKinds = ["footage", "tv", "story", "montage", "collage", "satellite", "map", "person", "diagram", "compare", "source-card", "keyword", "figures", "chart", "timeline", "quote", "voices", "anchor"]
 
 -- | 算作“照片或图表画面”的模板（每部分至少两三个）。
 pictureKinds :: [Text]
-pictureKinds = ["story", "chart", "footage", "tv", "montage", "collage", "satellite"]
+pictureKinds = ["story", "chart", "footage", "tv", "montage", "collage", "satellite", "map"]
 
 -- | 配音里每分钟最多几个数字（连续的阿拉伯数字算一个，日期、年份也算）；“背景”部分讲历史，宽一些。
 numbersPerMinute, backgroundNumbersPerMinute :: Double
@@ -365,7 +365,7 @@ outlineSystem env =
     , "1. title 是片名，不超过 24 字；每部分的 title 不超过 14 字，question 是这一部分回答的问题，不超过 30 字。"
     , "2. 每部分的 brief 不超过 200 字：写这几个要点怎么讲、用哪个例子、用哪些材料，避免各部分重复；不要写成事实清单。"
     , "3. 每部分至少指定两份材料（materials 写材料编号）。材料不够时先用 search_news、search_wikipedia 检索、用 read_page 细读，读到的网页会登记为新材料；尤其是背景部分，可以多读维基百科的相关条目（政党、选举、历史事件、人物）。"
-    , "4. 画面（visuals）：电视靠画面说话，画面以照片与实拍为主（story、footage、montage、collage、satellite），文字卡只是退路，每个部分至少要有两个照片或图表画面。至少一个部分有大事记（collage 剪报拼贴或 timeline），“背景”部分一定要有；至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；有分量的原话用 quote，各方说法用 voices。"
+    , "4. 画面（visuals）：电视靠画面说话，画面以照片与实拍为主（story、footage、montage、collage、satellite），文字卡只是退路，每个部分至少要有两个照片或图表画面。至少一个部分有大事记（collage 剪报拼贴或 timeline），“背景”部分一定要有；至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；有分量的原话用 quote，各方说法用 voices。地图 map 与关系图 diagram 是点缀，不能挤掉照片：全片写了 map 的部分不超过 3 个，写了 diagram 的不超过 2 个，只给非看图不能明白的地方；同一片地区的地图不要在几个部分里重复。"
     , "   image_queries：每部分写 2 到 3 个到维基共享资源（Wikimedia Commons）找照片的检索词，用英文或当地文字，写具体的地方、设施、人物或场景（例如“Toktogul Dam”“Bishkek thermal power plant”“Shavkat Mirziyoyev”），不要写抽象的概念；除了主体，也写一两个地点与场景（街道、河流、港口、市场、旧照片，例如“Mae Sai border bridge”“Shan State village”），给背景与过渡句配画面；讲历史的部分可以检索历史照片（例如“Burma 1947 Panglong Conference”）。程序按它找照片分给这一部分。不要找地图。不要检索中国的机构、会议与官员（例如“中国外交部记者会”）：维基共享资源上同名的照片多是台湾当局的，中方的画面用本报配图与材料网页里的图。"
     , "5. 各部分秒数合计约 " <> tshow (round (cfg.targetMinutes * 60 - fixedSeconds 5) :: Int) <> " 秒（全片 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，减去片头、冷开场、章节卡、结尾等约 " <> tshow (round (fixedSeconds 5) :: Int) <> " 秒），每部分 120 到 300 秒。时间多花在把要点讲透上，不要拿更多事实去填；配图少、只能靠大事记与图表撑画面的部分（常常是“背景”）不要超过 240 秒，宁可拆成两部分。"
     , "6. cold_open 写冷开场怎样摆出线索（thread）、引出全片的问题；ending 写结尾怎样回答全片的问题（spine.answer）、落回线索（不加新事实）。"
@@ -457,6 +457,7 @@ outlineProblems env texts o =
     <> [ "至少一个部分要有大事记（visuals 里写 collage 或 timeline）" | not (any (`elem` allVisuals) ["timeline", "collage"]) ]
     <> [ "“背景”部分“" <> p.title <> "”要有大事记（visuals 里写 collage 或 timeline）" | p <- background, not (any (`elem` p.visuals) ["timeline", "collage"]) ]
     <> [ "第 " <> tshow k <> " 部分要写 2 到 3 个 image_queries（到维基共享资源找照片的检索词：主体一个，地点、场景或历史照片一两个）" | cfg.commonsImages > 0, (k, p) <- zip [1 :: Int ..] o.parts, length (filter (not . T.null . T.strip) p.imageQueries) < 2 ]
+    <> [ "写了 " <> t <> " 的部分有 " <> tshow used <> " 个，全片不超过 " <> tshow most <> " 个：只留最需要的，别的部分用照片" | (t, most) <- [("map", 3), ("diagram", 2 :: Int)], let used = length (filter ((t `elem`) . (.visuals)) o.parts), used > most ]
     <> [ "至少一个部分要有图表或数字卡（chart 或 figures）" | not (any (`elem` allVisuals) ["chart", "figures"]) ]
     <> [ "各部分共 " <> tshow (round total :: Int) <> " 秒，应在 " <> tshow (round low :: Int) <> " 到 " <> tshow (round high :: Int) <> " 秒之间" | n >= 4, total < low || total > high ]
  where
@@ -643,6 +644,7 @@ runPart env desk feature outline gallery k plan = do
   research <- newResearch cfg.searchBudget cfg.readBudget
   imageBudget <- newIORef cfg.imageBudget
   chartBudget <- newIORef cfg.chartBudget
+  mapBudget <- newIORef 1
   previewBudget <- newIORef cfg.previewBudget
   texts <- readIORef desk.studio.sources
   ms <- readIORef desk.materials
@@ -658,6 +660,7 @@ runPart env desk feature outline gallery k plan = do
             <> searchTools env research
             <> [ findImagesTool desk.studio imageBudget
                , makeChartTool desk.studio chartBudget
+               , makeMapTool desk.studio mapBudget
                , previewTool desk.studio previewBudget
                , locateTool desk.studio
                , checkSpeechTool desk.studio "narrator"
@@ -695,6 +698,7 @@ partSystem env studio =
     , "   关键数字用 figures 数字卡或 chart 图表（make_chart 当场核对出处，通过的才有编号）：figures 的 value 只写数量（金额、比例、电量、人数等，连同单位），不写日期、年份，也不写不含数字的文字。讲年代用大事记：图库里有老照片、历史照片时优先用 collage（剪报拼贴，每条写年份与说明，逐张贴上，比文字的时间线好看），没有时用 timeline（至少 3 条）；“背景”部分一定要有其中一种。有分量的原话用 quote 引语卡；各方说法对照用 voices（至少两方）；文字要点用 anchor 文字卡（section 写本部分标题，text 写要点）。数字卡、引语卡、大事记与各方说法的 evidence 从材料里逐字摘出含这个事实的一段，对不上原文的会被退回；外语原话译成中文时写 translated: true。"
     , "   实拍：列着“分给这一部分的实拍”的，在讲到相关事件时用 footage（全屏实拍）：cuts 列 1 到 4 个镜头，每个写 clip（片段编号）与 shot（镜头编号），只选列出的镜头，全景、中景、近景依次接，每个镜头放 2.5 到 5 秒（看列出的起止时间）；一步一个镜头，配音按步分开。低清片段只能用 tv（小电视）。不是当天这件事的画面不要用来讲当天的事。"
     , "   活照片与空间：story 的横幅照片有前景、背景层次时写 motion: parallax（景深视差，人像特写不用），或写 data.detail 推到照片里的一个框；同一事件的 3 到 4 张照片用 montage 快速连切；讲历史时用 collage（剪报拼贴，代替部分大事记文字卡，每条写年份与说明，evidence 逐字摘自材料）；交代地点用 satellite（卫星影像从地区推到地点，place 先用 locate 查，查不到的换附近的城市）。"
+    , "   地图、人物与关系：讲几个国家的位置、一条河流经哪里、几座城的相对位置时，用 make_map 做地图（view 选视野，highlight 给相关国家着色，pins 按讲到的次序写要标的地点），再用 map 画面，一步标出一个地点，讲到它时再出现。第一次讲到一位关键人物时可以用 person 人物卡（image 写图库里他的照片，没有就不写；name 姓名，identity 身份，points 二到四条、逐条出现、一步一条），一个部分最多一张。谁控制谁、货与钱怎么流、几方的关系用 diagram 关系图（layout 选流程、谱系或环形，nodes 三到八个，edges 写箭头与线上的字；按 focus 分步，讲到谁圈出谁）。两三方并排比（两国做法、改革前后）用 compare，一行比一件事，每行 evidence 逐字摘自材料。map 与 diagram 只有“打算用的画面”里列了才能用；这四种每种一个部分最多一张，不算照片画面，不能挤掉照片。"
     , "   原文卡：有分量的原话、关键数字的出处、条约与法律条文，用 source-card 代替引语卡与主持卡：paragraphs 从材料原文里逐字摘一两段（不翻译、不改写，合计不超过 200 字或 120 个词），highlight 是其中要划出的那一句（逐字），title 照抄原文标题（超过 60 字的只抄前半句），media 写媒体或机构名，lang 写原文语言（ja、ko、en、ru、zh……），points 写一到三条中文要点（逐条出现，配音分步对应），各句 refs 写这份材料的编号。过渡句可以用 keyword（关键词叠在前一个画面上，停 2 到 4 秒），只能紧接在 story、footage、montage、satellite 后面。"
     , "5. 画面节奏：每个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字，超过就分步（story 换图，timeline、figures、chart、voices 逐项出现）或拆成几个镜头。文字卡的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次，60 秒内不能重复。画面要有变化，不要连续用同一个模板超过三次。"
     , "6. 字幕与画面上不写链接；称谓与措辞按写作规范。只写这一部分，不写全片的开场白与结束语，不重复其他部分的内容。"
@@ -789,12 +793,18 @@ partTool env desk available others ownClips k plan slot =
             concatMap snd fixed
               <> cardProblems
               <> ["这一部分用了 " <> tshow cards <> " 张 source-card（原文卡），最多两张：只留最有分量的原话、条文或数字出处" | cards > 2]
+              <> [ "这一部分用了 " <> tshow used <> " 张 " <> t <> "，最多 " <> tshow most <> " 张" <> (if most == 0 then "（提纲没有把它分给这一部分）" else "") <> "：换成照片画面，或把要点并进一张"
+                 | t <- ["map", "diagram", "compare", "person"]
+                 , let used = length (filter ((== t) . (.template)) scenes)
+                       most = if t `elem` ["map", "diagram"] && not (null plan.visuals) && t `notElem` plan.visuals then 0 else 1 :: Int
+                 , used > most
+                 ]
               <> unsourced
               <> checked.problems
               <> [ "这一部分约 " <> tshow (round got :: Int) <> " 秒，分配的是 " <> tshow (round plan.seconds :: Int) <> " 秒，" <> (if got > plan.seconds then "请删减" else "请补充")
                  | abs (got - plan.seconds) > 0.12 * plan.seconds
                  ]
-              <> [ "这一部分只有 " <> tshow visuals <> " 个照片或图表画面（footage、tv、story、montage、collage、satellite、chart），至少要 " <> tshow wanted <> " 个：用图库里分给这一部分的图（每步换一张），或做一张图表"
+              <> [ "这一部分只有 " <> tshow visuals <> " 个照片或图表画面（footage、tv、story、montage、collage、satellite、map、chart），至少要 " <> tshow wanted <> " 个：用图库里分给这一部分的图（每步换一张），或做一张图表"
                  | visuals < wanted
                  ]
               <> [ "“背景”部分要有大事记（有老照片时用 collage 剪报拼贴，没有时用 timeline，至少 3 条），交代来龙去脉" | plan.kind == "背景", not (any ((`elem` ["timeline", "collage"]) . (.template)) scenes) ]

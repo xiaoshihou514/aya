@@ -407,7 +407,7 @@ zhenzhen = "../zhenzhen"             # 真真仓库，相对于本仓库
 remote_dir = "runs/aya"              # 远程工作目录（$ZZ_HOME）下放素材与成片的目录，每期按日期分开
 remote_concurrency = 4               # 同时向远程机器发起的连接数上限（经跳板机，太多会被拒）
 style_file = "prompts/播音稿规范.md"
-# 配音：local 在远程机器上用处理器（30 分钟的声音约 5 分钟）；command 用下面的命令起配音工作进程，
+# 配音：local 不另指定，用真真自己的配置（主配音不行时它自己换后备）；command 用下面的命令起配音工作进程，
 # 例如到实验室的 GPU 机器：["$ZZ_ROOT/examples/speech-ssh.sh", "<主机>"]（主机写 ~/.ssh/config 里的别名）
 speech_backend = "local"
 speech_command = []

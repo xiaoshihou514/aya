@@ -495,24 +495,33 @@ featureTrail directory = do
               [T.strip address | String line <- toList trail, Just address <- [T.stripPrefix "细读：" line]]
         _ -> []
 
--- | 检查配音：在远程机器上真的合成一句（@zz health@），报告后端、主机、模型与用时。
+{- | 检查配音：在远程机器上真的合成一句（@zz health@），主配音与后备配音都查，报告后端、主机、模型与用时。
+与出片一样，@speech_backend@ 不是 command 时不指定后端，用真真自己的配置（写了 local 会把主配音硬放到
+没有显卡的远程机器上，查出来的不是出片时走的那条路）。
+-}
 speechHealth :: Config -> Log -> IO Bool
 speechHealth config logger = do
   let cfg = config.video
   zz <- Zz.newZz logger cfg.zhenzhen cfg.remoteDir 1 "health"
   let request =
         object $
-          ["backend" .= cfg.speechBackend]
+          ["which" .= ("all" :: Text)]
             <> ["config" .= object ["speech" .= object ["backend" .= ("command" :: Text), "command" .= cfg.speechCommand]] | cfg.speechBackend == "command"]
   reply <- Zz.call zz "health" request
   let log' = within "配音" logger
   case reply of
     Left why -> alert log' why >> pure False
-    Right v | not (Zz.isOk v) -> alert log' (T.intercalate "；" (Zz.problemsOf v)) >> pure False
-    Right v -> do
-      say log' (T.intercalate "，" [k <> "：" <> shown | k <- ["backend", "host", "model", "device", "seconds", "load_seconds"], Just shown <- [field k v]])
-      pure True
+    Right v | parts@(_ : _) <- partsOf v -> do
+      forM_ parts \(name, result) ->
+        if Zz.isOk result
+          then say log' (name <> "正常：" <> T.intercalate "，" [k <> "：" <> shown | k <- ["backend", "host", "model", "device", "seconds", "load_seconds"], Just shown <- [field k result]])
+          else alert log' (name <> "不能用：" <> T.intercalate "；" (Zz.problemsOf result))
+      pure (all (Zz.isOk . snd) parts)
+    Right v -> alert log' (T.intercalate "；" (Zz.problemsOf v)) >> pure False
  where
+  partsOf = \case
+    Object o | Just (Array xs) <- KeyMap.lookup "parts" o -> [(name, result) | Object x <- toList xs, Just (String name) <- [KeyMap.lookup "name" x], Just result <- [KeyMap.lookup "result" x]]
+    _ -> []
   field k = \case
     Object o -> case KeyMap.lookup (Key.fromText k) o of
       Just (String s) -> Just s

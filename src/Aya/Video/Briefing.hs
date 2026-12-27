@@ -333,7 +333,7 @@ defaultRundown config edition _ =
 
 -- | 简报撰稿能用的模板。
 briefTemplates :: [Text]
-briefTemplates = ["footage", "tv", "story", "montage", "source-card", "keyword", "figures", "quote", "anchor"]
+briefTemplates = ["footage", "tv", "story", "montage", "map", "person", "source-card", "keyword", "figures", "quote", "anchor"]
 
 -- | 会动的真实画面或照片：有配图或实拍的稿件至少要有一个。
 pictureTemplates :: [Text]
@@ -424,10 +424,11 @@ runBatch env studio edition theme teaserIds reserveSet batch@(Batch label _ segm
       shelf = Shelf{gallery, footage, originals}
   say studio.logger ("简报·" <> label <> "：找图 " <> tshow (length storyIds) <> " 条稿件，有图的 " <> tshow (Map.size (Map.filter (not . null) gallery)) <> " 条，共 " <> tshow (sum (map length (Map.elems gallery))) <> " 张；有实拍的 " <> tshow (Map.size (Map.filter (not . null) footage)) <> " 条，有原文可摘的 " <> tshow (Map.size (Map.filter (not . null) originals)) <> " 条")
   imageBudget <- newIORef (if "要闻" `T.isPrefixOf` label then cfg.imageBudget else 0)
+  mapBudget <- newIORef 2
   let attempt model = do
         slot <- newIORef Nothing
         let tools =
-              [viewArticleTool edition, checkSpeechTool studio "anchor"]
+              [viewArticleTool edition, checkSpeechTool studio "anchor", makeMapTool studio mapBudget, locateTool studio]
                 <> [findImagesTool studio imageBudget | "要闻" `T.isPrefixOf` label]
                 <> [compiled (segmentTool env studio shelf teaserIds reserveSet batch slot)]
         runAgent env Limits{turns = cfg.maxTurns, minutes = cfg.timeoutMinutes} ("简报·" <> label) model (writerSystem env studio) tools (writerPrompt edition theme shelf teaserIds reserveSet batch) "你还没有调用 submit_segment。请现在按要求写好这一批，调用 submit_segment 交稿。" slot
@@ -554,6 +555,7 @@ writerSystem env studio =
     , "   实拍：稿件下面列着“可用实拍”的，第一个镜头用 footage（全屏实拍）：cuts 列 1 到 4 个镜头，每个写 clip（片段编号）与 shot（镜头编号），只选列出的镜头，全景、中景、近景依次接，每个镜头放 2.5 到 5 秒（看列出的起止时间，镜头不够长就多接一个）；一步一个镜头，配音按步分开（句子写 step）。标着“低清”的片段只能用 tv（小电视）。footage 的 title 是屏幕标题（不超过 14 字），figure 可以叠一个关键数字。照片多的稿件可以用 montage（同一事件 3 到 4 张照片快速连切）。story 的横幅照片有前景、背景层次时可以写 motion: parallax（景深视差），人像特写不用。"
     , "   原文卡：稿件下面列着“可以用 source-card 逐字摘录的原文”的，原话或关键数字本身有分量时可以用 source-card（一批最多一张，不是每条都要用）：paragraphs 从原文里逐字摘一两段（不翻译、不改写，合计不超过 200 字或 120 个词），highlight 是其中要划出的那一句（逐字），title 照抄原文标题（超过 60 字的只抄前半句），media 写媒体名，lang 写原文语言（ja、ko、en、zh……），points 写一到三条中文要点（逐条出现，配音分步对应）。没有列出原文的稿件不能用。"
     , "   过渡句可以用 keyword（关键词叠在前一个画面上，停 2 到 4 秒，配一句短配音），只能紧接在 story、footage、montage 后面，代替主持卡。"
+    , "   地图与人物：观众未必熟悉的地方，讲位置时用 make_map 做地图（view 选视野，highlight 给相关国家着色，pins 写要标的地点），再用 map 画面，一步标出一个地点，6 秒左右；一批最多两张，不是每条都要。第一次讲到一位关键人物、又有他的照片时，可以用 person 人物卡（image 写照片编号，name 姓名，identity 身份，points 二到四条、一步一条），一批最多一张。"
     , "6. 进提要的稿件另写一句 teaser（不超过 30 字）。"
     , "7. 字幕与画面上不写链接；称谓与措辞按写作规范，例如“中国台湾”“中国香港”“朝鲜”。"
     , "8. 拿不准的句子先用 check_speech 查。最后调用一次 submit_segment 交稿；没有通过检查时按问题清单逐条改正后重交。"
@@ -716,7 +718,7 @@ segmentTool env studio shelf teaserIds reserveSet (Batch _ _ segments) slot =
     , cards > total / 3 + 3
     ]
    where
-    isCard sc = sc.template `elem` ["anchor", "figures", "quote"]
+    isCard sc = sc.template `elem` ["anchor", "figures", "quote"] || (sc.template == "person" && not (visualScene sc))
   -- 连续的文字画面（E1）：这一批有图可用时，稿件的画面里连续文字不超过 45 秒（全片的目标是 60 秒，
   -- 段落转场与快讯列表也是文字画面，要留余地）。
   runProblems checked written =

@@ -77,6 +77,7 @@ module Aya.Video.Shots (
   checkSpeechTool,
   findImagesTool,
   makeChartTool,
+  makeMapTool,
   previewTool,
   locateTool,
 
@@ -102,7 +103,7 @@ module Aya.Video.Shots (
 import Aya.Http (Http)
 import Aya.Log (Log)
 import Aya.Search (CommonsFile (..), searchCommons)
-import Aya.Runtime (StepReport (..), compiled, textResult, tshow)
+import Aya.Runtime (StepReport (..), arrayOf, choice, compiled, objectOf, stringField, textResult, tshow)
 import Aya.Video.Zz (Zz)
 import Aya.Video.Zz qualified as Zz
 import Data.Aeson
@@ -116,7 +117,7 @@ import Control.Monad (forM)
 import Data.List (mapAccumL, nub, partition)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -684,7 +685,7 @@ footageTemplates :: [Text]
 footageTemplates = ["footage", "tv"]
 
 visualScene :: Scene -> Bool
-visualScene s = s.template `elem` visualTemplates
+visualScene s = s.template `elem` visualTemplates || (s.template == "person" && isJust (Zz.textField "image" s.payload))
 
 -- | 文字卡一步超过这么多秒算静止（真真的 static-card）。
 staticLimit :: Double
@@ -700,7 +701,7 @@ textRuns seconds scenes =
   , isText (NE.head g)
   ]
  where
-  isText x = x.template `notElem` visualTemplates
+  isText = not . visualScene
 
 {- | 连续文字画面超过 @limit@ 秒的地方，写成退回撰稿的问题。
 -}
@@ -863,14 +864,19 @@ checkScenes studio maxScene strict scenes = do
       wanted = Map.restrictKeys texts (Set.fromList used)
       unknownRefs = [r | r <- used, not (Map.member r texts)]
       allLines = [(s.sceneId, j, l) | s <- scenes, (j, l) <- zip [1 :: Int ..] s.sentences]
+      -- 人物卡、对比与关系图上的数字：真真查整部分镜时不看这几个字段，这里逐条送去查。
+      claims = [(s.sceneId, t, rs) | s <- scenes, let rs = nub (concatMap (.refs) s.sentences), t <- cardClaims s]
+      checkClaims = not (null claims) && not (Map.null wanted)
       requests =
         [("validate", object ["storyboard" .= board]), ("validate", object ["storyboard" .= bare])]
           <> [("evidence", object ["storyboard" .= board, "sources" .= wanted]) | not (Map.null wanted)]
+          <> [("evidence", object ["items" .= [object ["kind" .= ("sentence" :: Text), "text" .= t, "refs" .= rs] | (_, t, rs) <- claims], "sources" .= wanted]) | checkClaims]
           <> [("check-speech", object ["text" .= l.text, "voice" .= l.voice]) | (_, _, l) <- allLines]
   replies <- Zz.batch studio.zz requests
   let (validated, rest0) = splitAt 1 replies
       (bareValidated, rest) = splitAt 1 rest0
-      (evidenced, speeches) = if Map.null wanted then ([], rest) else splitAt 1 rest
+      (evidenced, rest1) = if Map.null wanted then ([], rest) else splitAt 1 rest
+      (claimed, speeches) = if checkClaims then splitAt 1 rest1 else ([], rest1)
       ids = "_open" : map (.sceneId) scenes <> ["_end"]
       located = relocate ids
       validateProblems = case validated of
@@ -893,9 +899,14 @@ checkScenes studio maxScene strict scenes = do
         , (where', kind, t, reason) <- mismatches
         , kind == "sentence"
         ]
-      evidenceFailure = case evidenced of
-        [Left why] -> ["出处检查没有做成：" <> why]
-        _ -> []
+      evidenceFailure = nub [reason | Left why <- evidenced <> claimed, let reason = "出处检查没有做成：" <> why]
+      claimProblems =
+        [ "镜头“" <> sid <> "”画面上的“" <> clip 30 t <> "”与原文不符：" <> fromMaybe "" (field "reason" v)
+        | [Right reply] <- [claimed]
+        , ((sid, t, _), v) <- zip claims (resultsOf reply)
+        , field "verdict" v == Just "mismatch"
+        ]
+          <> nub ["镜头“" <> sid <> "”画面上有数字，要在这个画面各句的 refs 里写出处" | (sid, _, []) <- claims]
       speechResults = zip allLines speeches
       speechProblems =
         concat
@@ -931,7 +942,7 @@ checkScenes studio maxScene strict scenes = do
         _ -> ""
   pure
     Checked
-      { problems = nub (refProblems <> validateProblems <> evidenceFailure <> evidenceProblems <> speechProblems <> [hintText h | h <- lint, returned h] <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences])
+      { problems = nub (refProblems <> validateProblems <> evidenceFailure <> evidenceProblems <> claimProblems <> speechProblems <> [hintText h | h <- lint, returned h] <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences])
       , doubts
       , seconds
       , warnings = warnings <> [hintText h | h <- lint, not (returned h)]
@@ -951,6 +962,15 @@ checkScenes studio maxScene strict scenes = do
   sceneOf where' = T.takeWhile (/= '”') (T.drop 1 (snd (T.breakOn "“" where')))
   dropSentenceTag p = fromMaybe p (T.stripPrefix "第1句：" p)
   estimate t = fromIntegral (T.length t) / 4.2
+
+{- | 人物卡、对比与关系图上含数字的文字（对比的一格连同这一行比的是什么）。
+-}
+cardClaims :: Scene -> [Text]
+cardClaims s = filter (T.any isDigit) case s.template of
+  "person" -> catMaybes [Zz.textField "identity" s.payload, Zz.textField "life" s.payload] <> listOf "points" s.payload
+  "compare" -> [fromMaybe "" (Zz.textField "label" row) <> cell | row <- objectsOf "rows" s.payload, cell <- listOf "cells" row]
+  "diagram" -> mapMaybe (Zz.textField "detail") (objectsOf "nodes" s.payload) <> mapMaybe (Zz.textField "label") (objectsOf "edges" s.payload)
+  _ -> []
 
 {- | 把问题里的“scenes[3]”换成画面编号（“镜头“A05-1””），模型看得懂指的是哪个镜头。
 -}
@@ -1177,7 +1197,60 @@ makeChartTool studio budget =
  where
   (description, parameters) = zzTool studio "make_chart"
 
--- | 预览一个画面，只报告文字是否放得下（反代未必转发图片）。
+{- | 做地图素材（地图由真真的程序逐条核对领土、断续线与称谓，通过的视野才能用）。
+地名逐个查地名库，并要落在这个视野里；着色的地区与视野交给真真预览一遍，有问题就退回，合格的登记为素材。
+-}
+makeMapTool :: Studio -> IORef Int -> LT.SomeTool
+makeMapTool studio budget =
+  compiled $
+    L.agentTool "make_map" "做一张地图素材，返回素材编号，写进 map 模板的 map 字段。地名先用 locate 查过更稳妥。每次运行有次数上限，不合格的不算次数。" (L.jsonParams parameters) \_ (params :: Value) _ _ -> do
+      left <- readIORef budget
+      let view = fromMaybe "" (Zz.textField "view" params)
+          highlight = nub (listOf "highlight" params)
+          pins = nub (listOf "pins" params)
+      if left <= 0
+        then pure (LT.errorToolResult "做地图的次数已经用完，交代地点改用 satellite 或文字卡。")
+        else do
+          located <- forM pins \p -> (,) p <$> Zz.call studio.zz "locate" (object ["place" .= p, "view" .= view])
+          let bad =
+                [ case r of
+                    Left why -> p <> "：没有查成（" <> why <> "）"
+                    Right v
+                      | not (Zz.isOk v) -> p <> "：地名库里查不到，换用附近的城市、省会或首都"
+                      | otherwise -> p <> "：不在“" <> view <> "”这个视野里，换一个视野或地名"
+                | (p, r) <- located
+                , case r of
+                    Right v -> not (Zz.isOk v) || fieldOf "in_view" v == Just (Bool False)
+                    Left _ -> True
+                ]
+          if not (null bad)
+            then pure (LT.errorToolResult ("地图没有做成：\n" <> T.unlines (map ("- " <>) bad)))
+            else do
+              n <- atomicModifyIORef' studio.counter \k -> (k + 1, k + 1)
+              let key = "map-" <> tshow n
+                  asset = object (["kind" .= ("map" :: Text), "view" .= view] <> ["highlight" .= highlight | not (null highlight)] <> ["pins" .= pins | not (null pins)])
+              reply <- Zz.call studio.zz "preview" (object ["template" .= ("map" :: Text), "data" .= object ["map" .= key], "assets" .= object [Key.fromText key .= asset]])
+              case reply of
+                Left why -> pure (LT.errorToolResult ("地图没有做成：" <> why))
+                Right v | not (Zz.isOk v) -> pure (LT.errorToolResult ("地图没有通过核对：\n" <> T.unlines (map ("- " <>) (Zz.problemsOf v))))
+                Right _ -> do
+                  atomicModifyIORef' budget \b -> (b - 1, ())
+                  addAsset studio key asset
+                  pure . textResult $
+                    "地图做好了，素材编号 " <> key <> "：在 map 模板的 map 字段里写这个编号。"
+                      <> (if null pins then "没有标地名，只用一步。" else "标了 " <> tshow (length pins) <> " 个地名（" <> T.intercalate "、" pins <> "），逐个出现：可以分 1 到 " <> tshow (length pins) <> " 步，讲到哪个地名，那一步就标出它。")
+ where
+  parameters =
+    objectOf
+      [ ("view", S.Required (choice mapViews "地图视野：讲一国用这个国家的视野，讲几国用地区的视野"))
+      , ("highlight", S.Optional (arrayOf (stringField "国家或地区的中文简称，例如“吉尔吉斯斯坦”“中国台湾”") 0 "着色的国家或地区，最多 4 个"))
+      , ("pins", S.Optional (arrayOf (stringField "地名库里的地名，例如“比什凯克”") 0 "要标的地点，最多 4 个，按讲到的次序排"))
+      ]
+
+-- | 真真的九个地图视野。
+mapViews :: [Text]
+mapViews = ["中亚", "东亚", "东南亚", "日本", "朝鲜半岛", "中国", "欧洲", "亚太", "世界"]
+
 -- | 查地名库（卫星影像与地图的地名要查得到）：查不到时列出相近的地名。
 locateTool :: Studio -> LT.SomeTool
 locateTool studio =
@@ -1194,6 +1267,7 @@ locateTool studio =
  where
   (description, parameters) = zzTool studio "locate"
 
+-- | 预览一个画面，只报告文字是否放得下（反代未必转发图片）。
 previewTool :: Studio -> IORef Int -> LT.SomeTool
 previewTool studio budget =
   compiled $
@@ -1205,8 +1279,12 @@ previewTool studio budget =
           known <- readIORef studio.assets
           let payload = fromMaybe (Object mempty) (fieldOf "data" params)
               probe = scene "preview" "anchor" payload []
+              -- 关系图不写步数时，真真按模板的上限（10 步）预览，节点少就报错：按节点数补上。
+              withSteps o
+                | Zz.textField "template" params == Just "diagram", not (KeyMap.member "steps" o) = KeyMap.insert "steps" (toJSON (diagramSteps payload)) o
+                | otherwise = o
               request = case params of
-                Object o -> Object (KeyMap.insert "assets" (toJSON (Map.restrictKeys known (referencedAssets known [probe]))) (KeyMap.delete "assets" o))
+                Object o -> Object (KeyMap.insert "assets" (toJSON (Map.restrictKeys known (referencedAssets known [probe]))) (withSteps (KeyMap.delete "assets" o)))
                 other -> other
           reply <- Zz.call studio.zz "preview" request
           pure case reply of
@@ -1218,6 +1296,9 @@ previewTool studio budget =
                 _ -> "画面渲染正常，文字都放得下。"
  where
   (_, parameters) = zzTool studio "preview_scene"
+  diagramSteps payload = max 1 case listOf "focus" payload of
+    [] -> length (objectsOf "nodes" payload)
+    focus -> length focus
 
 --------------------------------------------------------------------------------
 -- 辅助
