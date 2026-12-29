@@ -20,6 +20,7 @@ import Aya.Types (Board (..))
 import Aya.Article (storedText)
 import Aya.Video.Footage (Want (..), gatherClips)
 import Aya.Video.Shots
+import Aya.Video.Spoken (lineProblems, passageProblems, questionProblems)
 import Control.Concurrent.Async (concurrently, forConcurrently, wait, withAsync)
 import Data.Aeson
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -28,7 +29,7 @@ import Control.Monad (forM)
 import Data.IORef
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -182,9 +183,9 @@ rundownSystem env target =
     [ "你是幻想乡新闻社《東亞視界》视频部的编导。今天要把当期报纸编成一档约 " <> minutes <> " 分钟的电视新闻简报《" <> cfg.program <> "》。你只排串联单：选哪些稿件、各占多少秒、放在哪一段；播音稿与画面由撰稿另写。"
     , ""
     , "主线：观众反映以前的简报信息太多、没有主线、条与条之间串不起来，看着无聊。这一次少选几条、每条讲透，并且先定今天的主线："
-    , "· theme：今日主线，一句完整的话（不超过 40 字，不用冒号），说出今天最重要的几条新闻共同指向什么，例如“东北亚的安全格局在加速重组”；主播在头版画面上接着“今天的新闻有一条主线：”说出来，要闻段围绕它展开。"
+    , "· theme：今日主线，主播报完日期以后直接念的一句平常话（不超过 32 字，以句号收尾），说出今天最要紧的一两件事，例如“美国打击古巴以后，各国今天要在安理会上表态。”。写具体的事，不写“格局”“考验”“博弈”这样的抽象概括；不用冒号、破折号，不设问。"
     , "· 要闻段按主线排：第一条之后，与它相关的稿件紧跟着放，观众听得出它们是一件事的几个侧面；不相关的放后面。"
-    , "· 要闻、各版要点与国际视野的每条写 angle（不超过 30 字）：这条新闻和主线的关系，或者它对观众意味着什么；撰稿据此写一句“为什么值得关心”。"
+    , "· 要闻、各版要点与国际视野的每条写 angle（不超过 30 字）：这条稿件着重讲哪一段来龙去脉、哪个人物或哪个环节。这是给撰稿定重点用的，不会念出来。"
     , "· 宁少勿多：凑不进主线、对观众又没有实际影响的例行新闻（会见、致电、表态）宁可不选。每条的秒数按画面撑得住的长度给：配图少的稿件不要给长时间。"
     , "· 要闻、各版要点与国际视野的每条写 image_queries（2 到 3 个）：到维基共享资源（Wikimedia Commons）找资料照片的检索词，用英文或当地文字。第一个写这条新闻的主体：具体的人物、建筑、设施（例如“Bank of Japan head office”“Toktogul Dam”）；后面写地点与场景，给背景与过渡句配画面（例如“Bishkek street winter”“Sapporo snow”“Jakarta commuter train”）。不写抽象概念，不找地图；不要检索中国的机构、会议与官员（同名照片多是台湾当局的）。节目的画面以照片与实拍为主，几秒一换，这些检索词决定了撰稿手里有多少张图。"
     , ""
@@ -245,11 +246,11 @@ rundownTool env edition target slot =
         pure (stopResult ("已收到串联单，稿件部分共 " <> tshow (round (rundownSeconds rundown) :: Int) <> " 秒。"))
       problems -> pure (problemsResult problems)
  where
-  pick text = S.obj [("article_id", S.Required (S.strDesc "稿件编号")), ("seconds", S.Required (S.num S.defaultNumberOptions{S.numberAnnotations = annotated "秒数"})), ("angle", S.Optional (S.strDesc "这条与今日主线的关系或对观众的意义，不超过 30 字（快讯不写）")), ("image_queries", S.Optional (S.arr (S.strDesc "检索词") S.defaultArrOptions{S.arrAnnotations = annotated "到维基共享资源找资料照片的检索词，2 到 3 个（英文或当地文字：先写主体人物、建筑、设施，再写地点与场景；快讯不写）"}))] S.defaultObjectOptions{S.objAnnotations = annotated text}
+  pick text = S.obj [("article_id", S.Required (S.strDesc "稿件编号")), ("seconds", S.Required (S.num S.defaultNumberOptions{S.numberAnnotations = annotated "秒数"})), ("angle", S.Optional (S.strDesc "这条着重讲哪段来龙去脉、哪个人物或环节，不超过 30 字（快讯不写）")), ("image_queries", S.Optional (S.arr (S.strDesc "检索词") S.defaultArrOptions{S.arrAnnotations = annotated "到维基共享资源找资料照片的检索词，2 到 3 个（英文或当地文字：先写主体人物、建筑、设施，再写地点与场景；快讯不写）"}))] S.defaultObjectOptions{S.objAnnotations = annotated text}
   list text = S.arr (pick text) S.defaultArrOptions{S.arrAnnotations = annotated text}
   schema =
     objectOf
-      [ ("theme", S.Required (stringField "今日主线，一句话，不超过 40 字"))
+      [ ("theme", S.Required (stringField "今日主线，报完日期直接念的一句平常话，不超过 32 字"))
       , ("teasers", S.Required (arrayOf (stringField "稿件编号") 1 "进提要的三条（稿件编号）"))
       , ("top", S.Required (list "要闻段，第一条是全报头条"))
       , ("boards", S.Required (list "各版要点，每版一条"))
@@ -266,8 +267,9 @@ rundownProblems :: Config -> Edition -> Double -> Rundown -> [Text]
 rundownProblems config edition target r =
   [ "没有这个稿件编号：" <> i | i <- everything <> r.teasers <> r.reserves, not (Map.member i index) ]
     <> [ "要写 theme（今日主线，一句话）" | T.null (T.strip r.theme) ]
-    <> [ "theme 有 " <> tshow (T.length r.theme) <> " 字，不超过 40 字" | T.length r.theme > 40 ]
-    <> [ p.articleId <> " 要写 angle（与主线的关系或对观众的意义）" | p <- r.top <> r.boards <> r.world, T.null (T.strip p.angle) ]
+    <> [ "theme 有 " <> tshow (T.length r.theme) <> " 字，不超过 32 字" | T.length r.theme > 32 ]
+    <> [ "theme " <> p | p <- lineProblems r.theme <> questionProblems "" 0 [r.theme] ]
+    <> [ p.articleId <> " 要写 angle（着重讲哪段来龙去脉、哪个人物或环节）" | p <- r.top <> r.boards <> r.world, T.null (T.strip p.angle) ]
     <> [ p.articleId <> " 要写 2 到 3 个 image_queries（主体一个，地点与场景一两个）" | config.video.briefing.commonsImages > 0, p <- r.top <> r.boards <> r.world, length p.imageQueries < 2 ]
     <> [ p.articleId <> " 的 angle 有 " <> tshow (T.length p.angle) <> " 字，不超过 30 字" | p <- r.top <> r.boards <> r.world, T.length p.angle > 36 ]
     <> [ "稿件 " <> i <> " 出现了不止一次（每篇只能在一段里）" | i <- duplicates everything ]
@@ -307,7 +309,7 @@ rundownProblems config edition target r =
 defaultRundown :: Config -> Edition -> Double -> Rundown
 defaultRundown config edition _ =
   Rundown
-    { theme = maybe "" (\a -> clip 40 a.headline) (headMaybe front)
+    { theme = maybe "" (\a -> fitText 32 a.headline) (headMaybe front)
     , teasers = take 3 (map (.articleId) (top <> boards <> world))
     , top
     , boards
@@ -540,23 +542,23 @@ writerSystem env studio =
     , "任务：把分配给你的稿件改写成播音稿，给每条设计镜头。段落开头的转场由程序加，不用写串词。"
     , ""
     , "主线与信息量：观众反映以前的简报信息太多、没有主线、条与条串不起来，看着无聊。所以："
-    , "· 每条围绕一两个要点展开，讲清楚发生了什么、为什么值得关心。导语之后用一句话点明它和今日主线的关系，或对普通人意味着什么（见每条的“角度”），不要写成评论。篇幅仍按分配的秒数写够（程序会查），多出来的时间用来交代来龙去脉、解释原因与影响，不要再塞新的事实和数字。"
+    , "· 每条围绕一两个要点展开，把事情的来龙去脉讲完整就收。“角度”是给你定重点用的，不要念出来，也不要另写一句点明意义、提醒观众的话。篇幅仍按分配的秒数写够（程序会查），多出来的时间用来交代前因后果，不要再塞新的事实和数字。"
     , "· 数字要节制：一句话最多一个数字，配音里的数字（日期、年份也算）大约每 15 秒不超过一个，程序会数；关键数字交给数字卡。人名、机构名只留必需的。日期能说“昨天”“本周”的就不报几月几日。"
-    , "· 同一段里相邻两条有关联时，后一条的第一句可以接上前一条（例如“同一天，……”“与此相关，……”）；没有关联不要硬接。"
+    , "· 同一段里相邻两条有关联时，后一条的第一句可以接上前一条（例如“同一天，柬埔寨和泰国的总理也见了面”）；没有关联不要硬接。"
     , ""
     , "写法："
-    , "1. 按后面附的播音稿规范写，尤其是第一节“讲法”：像一个懂行的人讲给朋友听，不照读报纸原文，不写成通稿。每条的头一两句交代最重要的事实，但要说成能抓住人的话：一个反差、一个具体的场景，或者它和观众的关系（例如“日本两大航空公司一天取消了117个航班，偏偏赶上返乡最挤的一天”）。之后不按倒金字塔堆细节，按“发生了什么、为什么、意味着什么”讲：替观众问一句“为什么”“这意味着什么”，再回答；关键数字配一个材料里的参照；有具体的人和地方就用上。"
+    , "1. 按后面附的播音稿规范写，尤其是第一节“讲法”：像一个懂行的人把一件事从头讲给朋友听，不照读报纸原文，也不写成通稿。第一句直接说谁做了什么，接着顺着时间或因果往下讲，用“因为”“所以”“但是”“后来”把前后的事连成完整的长句，一句话一般 25 到 45 个字。几乎不用问句（这一批最多 1 个），不自问自答，不写点题、提醒、感叹的话，最后一个事实讲完就结束。关键数字配一个材料里的参照，有具体的人和地方就用上。冒号、破折号与规范里列出的禁用句式一处都不许有，程序会退回。"
     , "2. 篇幅按分配的秒数写，大约每秒 4.3 个字，误差不超过 15%（程序按 20% 卡）。快讯每条只说一两句，不超过 " <> tshow (briefChars cfg) <> " 字。"
     , "3. 事实只能来自所给稿件（标题、导语、主体、背景与来源说明）：数字、日期、人名、引语与稿件一致。可以把稿件里的事实连起来解释原因与影响，但不加稿件里没有依据的评论与推测。程序会逐句核对句中的数字，稿件里没有的数字会被退回（比较用的数字也一样）。"
     , "4. 镜头：画面以真实的画面为主。我们学的那几位作者，屏幕上几乎一直是实拍与照片，几秒一换，文字只在字幕里；文字卡（anchor、figures、quote）是没有画面时的退路，不是主角。每条稿件按这个次序配：有实拍先用 footage；然后是 story 照片，分 2 到 3 步、每步换一张不同的图（第 2、3 步的图写进 images，句子写 step）；同一事件有三四张照片时用 montage 快速连切；没有专门画面的过渡句用 keyword 把关键词压在前一个照片上。title 是屏幕标题（不超过 14 字，写这条新闻的要点，不要写段名），place 写地点（取电头里的城市），image 写配图编号。标着“资料照片”的是维基共享资源上这个地方、设施或人物的照片，可以配背景、地点与过渡的句子，但不要拿它当成新闻现场来讲。镜头数按画面算：60 秒以上的稿件一般 4 到 8 个。同一条稿件不要把同一张图用两次；标着“小图”的尽量不用。"
     , "   文字卡要少：一条稿件里 anchor、figures、quote 合计不超过这条稿件时长的三分之一（有三张以上可用的图或实拍时程序会查）。关键数字先考虑放在画面上（footage 的 figure，或者紧接照片的 keyword，例如“取消117个航班”），几个数字要对比时才用 figures 数字卡。连续的文字画面（数字卡、主持卡、引语都算，跨稿件也算）不超过 45 秒。各版要点的最后一条稿件以照片画面收尾（后面接着快讯列表）。"
     , "   关键数字可以加 figures 数字卡：value 只写数量（金额、比例、人数、次数等，连同单位），不写日期、年份，也不写不含数字的文字；evidence 从稿件里逐字摘出含这个数字的一段。分量重的直接引语可以用 quote 引语卡（evidence 同样逐字摘自稿件，读引语的那一句 voice 写 quote）。没有配图的稿件用 anchor 文字卡（section 写本段名，text 写这条新闻的要点），配合 figures、quote。"
-    , "5. 画面节奏：一个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字；超过时把 story 分成 2 到 3 步、每步换图，或者拆成几个镜头：一张照片停七八秒就该换了。文字卡（anchor、figures、quote）的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次（提要的缩略图也算一次），60 秒内不能重复。"
+    , "5. 画面节奏：一个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字。不要为了这个上限把话写碎：一句长话在逗号处分成两行，前一行以逗号结尾，后一行的 step 加 1（换下一张图），念出来仍是一句；一句话要在同一个镜头里说完。story 分成 2 到 3 步、每步换图，再长就拆成几个镜头：一张照片停七八秒就该换了。文字卡（anchor、figures、quote）的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次（提要的缩略图也算一次），60 秒内不能重复。"
     , "   实拍：稿件下面列着“可用实拍”的，第一个镜头用 footage（全屏实拍）：cuts 列 1 到 4 个镜头，每个写 clip（片段编号）与 shot（镜头编号），只选列出的镜头，全景、中景、近景依次接，每个镜头放 2.5 到 5 秒（看列出的起止时间，镜头不够长就多接一个）；一步一个镜头，配音按步分开（句子写 step）。标着“低清”的片段只能用 tv（小电视）。footage 的 title 是屏幕标题（不超过 14 字），figure 可以叠一个关键数字。照片多的稿件可以用 montage（同一事件 3 到 4 张照片快速连切）。story 的横幅照片有前景、背景层次时可以写 motion: parallax（景深视差），人像特写不用。"
     , "   原文卡：稿件下面列着“可以用 source-card 逐字摘录的原文”的，原话或关键数字本身有分量时可以用 source-card（一批最多一张，不是每条都要用）：paragraphs 从原文里逐字摘一两段（不翻译、不改写，合计不超过 200 字或 120 个词），highlight 是其中要划出的那一句（逐字），title 照抄原文标题（超过 60 字的只抄前半句），media 写媒体名，lang 写原文语言（ja、ko、en、zh……），points 写一到三条中文要点（逐条出现，配音分步对应）。没有列出原文的稿件不能用。"
     , "   过渡句可以用 keyword（关键词叠在前一个画面上，停 2 到 4 秒，配一句短配音），只能紧接在 story、footage、montage 后面，代替主持卡。"
     , "   地图与人物：观众未必熟悉的地方，讲位置时用 make_map 做地图（view 选视野，highlight 给相关国家着色，pins 写要标的地点），再用 map 画面，一步标出一个地点，6 秒左右；一批最多两张，不是每条都要。第一次讲到一位关键人物、又有他的照片时，可以用 person 人物卡（image 写照片编号，name 姓名，identity 身份，points 二到四条、一步一条），一批最多一张。"
-    , "6. 进提要的稿件另写一句 teaser（不超过 30 字）。"
+    , "6. 进提要的稿件另写一句 teaser（不超过 30 字）：一句完整的陈述，说谁做了什么，不设问，不卖关子。"
     , "7. 字幕与画面上不写链接；称谓与措辞按写作规范，例如“中国台湾”“中国香港”“朝鲜”。"
     , "8. 拿不准的句子先用 check_speech 查。最后调用一次 submit_segment 交稿；没有通过检查时按问题清单逐条改正后重交。"
     , ""
@@ -657,7 +659,7 @@ segmentTool env studio shelf teaserIds reserveSet (Batch _ _ segments) slot =
           then (\(a, b) -> (Just a, b)) <$> concurrently (check scenes) (if null teaserProbe then pure Nothing else Just <$> check teaserProbe)
           else pure (Nothing, Nothing)
       let probeProblems = maybe [] (\c -> [p | p <- c.problems, not (any (`T.isPrefixOf` p) (map hintLine c.returnedLint))]) probed
-          problems = structural <> pictureProblems written <> numberProblems written <> probeProblems <> maybe [] (\c -> c.problems <> lengthProblems c written <> runProblems c written <> tailProblems c written <> cardShareProblems c written) checked
+          problems = structural <> pictureProblems written <> numberProblems written <> styleProblems written <> probeProblems <> maybe [] (\c -> c.problems <> lengthProblems c written <> runProblems c written <> tailProblems c written <> cardShareProblems c written) checked
       case problems of
         [] -> do
           writeIORef slot (Just written)
@@ -686,6 +688,10 @@ segmentTool env studio shelf teaserIds reserveSet (Batch _ _ segments) slot =
           limit = max 2 (round (p.seconds / 15) :: Int)
     , n > limit
     ]
+  -- 读起来碎不碎、问句多不多（引语不算）。
+  styleProblems written =
+    concat [passageProblems (i <> " 的配音") [[l.text | l <- sc.sentences, l.voice /= "quote"] | sc <- scenes] | w <- written, (i, _, scenes) <- w.stories]
+      <> questionProblems "这一批的配音" 1 ([l.text | w <- written, sc <- writtenScenes w, l <- sc.sentences, l.voice /= "quote"] <> [t | w <- written, (_, Just t, _) <- w.stories])
   gallery = shelf.gallery
   -- 有配图的稿件必须有照片画面（E1）；有实拍的必须用实拍。
   pictureProblems written =
@@ -953,8 +959,8 @@ closingSystem env studio =
   T.unlines $
     [ "你是幻想乡新闻社《東亞視界》视频部的撰稿，为电视新闻简报写末尾的两段：本报评论与深度报告预告。主播的角色是 anchor。"
     , ""
-    , "1. 本报评论：用 commentary 画面转述本期本报评论的论点。title 写评论标题（不超过 20 字，可以压缩原标题）；points 写 1 到 3 条论点（每条不超过 40 字）；lines 是主播的配音，约 " <> tshow (round (2 * cfg.maxSceneSeconds) :: Int) <> " 秒、" <> tshow (2 * stepChars cfg) <> " 字以内，分两步：第 1 步的句子 step 写 1，第 2 步写 2，每一步合计不超过约 " <> tshow (stepChars cfg) <> " 字（" <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，画面不能长时间不动）。第一句说明这是本报评论员文章的观点，例如“本报今天发表评论员文章认为……”。只转述评论自己的论点与理由，不另立论，不加评论没有的事实。"
-    , "2. 预告（preview）：一两句，预告随后播出的深度报告讲什么，约 10 秒；preview_title 是预告画面上的一句标题，不超过 14 字。"
+    , "1. 本报评论：用 commentary 画面转述本期本报评论的论点。title 写评论标题（不超过 20 字，可以压缩原标题）；points 写 1 到 3 条论点（每条不超过 40 字）；lines 是主播的配音，约 " <> tshow (round (2 * cfg.maxSceneSeconds) :: Int) <> " 秒、" <> tshow (2 * stepChars cfg) <> " 字以内，分两步：第 1 步的句子 step 写 1，第 2 步写 2，每一步合计不超过约 " <> tshow (stepChars cfg) <> " 字（" <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，画面不能长时间不动）。第一句说明这是本报评论员文章的观点，例如“本报今天发表评论员文章认为……”。写成连贯的长句，长句可以在逗号处分成两行、后一行写第 2 步。只转述评论自己的论点与理由，不另立论，不加评论没有的事实。"
+    , "2. 预告（preview）：一两句陈述，说随后播出的深度报告讲什么事、从哪里讲起，约 10 秒，不设问，不卖关子；preview_title 是预告画面上的一句标题，不超过 14 字。"
     , "按后面附的播音稿规范写。最后调用 submit_closing 交稿；没有通过检查时改正后重交。"
     , ""
     , catalogFor studio.catalog ["commentary"]
@@ -983,7 +989,8 @@ closingTool env studio edition opinion slot =
     "提交本报评论的画面与配音，以及深度报告的预告。"
     (L.jsonParams schema)
     \_ input _ _ -> do
-      let commentaryScene = (shotScene "anchor" ["O1"] "commentary" ShotInput{shotTemplate = "commentary", shotData = object ["title" .= input.title, "points" .= input.points], shotMotion = Nothing, shotLines = input.spoken})
+      let ls = map (.lineText) input.spoken <> input.previewLines
+          commentaryScene = (shotScene "anchor" ["O1"] "commentary" ShotInput{shotTemplate = "commentary", shotData = object ["title" .= input.title, "points" .= input.points], shotMotion = Nothing, shotLines = input.spoken})
           previewTitle = maybe defaultPreviewTitle T.strip input.previewTitle
           previewScene = scene "preview" "anchor" (object ["section" .= ("预告" :: Text), "text" .= previewTitle]) [Line{voice = "anchor", text = t, step = 1, refs = [], pause = Nothing} | t <- input.previewLines]
           scenes = commentaryScene : [previewScene | not (null input.previewLines)]
@@ -992,6 +999,7 @@ closingTool env studio edition opinion slot =
       let got = sceneSeconds checked [commentaryScene]
           problems =
             checked.problems
+              <> questionProblems "评论与预告" 0 ls
               <> ["评论的配音约 " <> tshow (round got :: Int) <> " 秒，应在 14 到 " <> tshow (round (2 * cfg.maxSceneSeconds + 2) :: Int) <> " 秒之间（两步，每步不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒）" | got < 14 || got > 2 * cfg.maxSceneSeconds + 2]
               <> ["本期有深度报告，要写 preview" | not (null edition.features), null input.previewLines]
               <> ["preview_title 有 " <> tshow (T.length previewTitle) <> " 字，不超过 14 字" | T.length previewTitle > 14]
@@ -1018,7 +1026,7 @@ commentaryFallback opinion =
     "commentary"
     "commentary"
     (object ["title" .= clip 20 opinion.title, "points" .= map (clip 40) (take 2 points)])
-    ( Line{voice = "anchor", text = "本报今天发表评论员文章：" <> opinion.title <> "。", step = 1, refs = [], pause = Nothing}
+    ( Line{voice = "anchor", text = "本报今天发表评论员文章，题目是" <> opinion.title <> "。", step = 1, refs = [], pause = Nothing}
         : [Line{voice = "anchor", text = p, step = 2, refs = ["O1"], pause = Nothing} | p <- take 1 (sortOn T.length short)]
     )
  where
@@ -1056,7 +1064,7 @@ assemble env edition rundown frontPage segments closing credit =
     , assets = Map.empty
     , scenes =
         [opening]
-          <> concat [frontScenes | Just _ <- [frontPage]]
+          <> frontScenes
           <> [teaserScene | not (null teaserItems)]
           <> concatMap writtenScenes segments
           <> maybe [] pure closing.commentary
@@ -1069,29 +1077,28 @@ assemble env edition rundown frontPage segments closing credit =
   spokenLine t = Line{voice = "anchor", text = t, step = 1, refs = [], pause = Nothing}
   dateText = T.pack (formatTime defaultTimeLocale "%-m月%-d日" edition.day)
   weekday = T.pack ["一二三四五六日" !! (read (formatTime defaultTimeLocale "%u" edition.day) - 1)]
-  -- 片头只说一句（片头画面不动，长了就是静止画面）；日期放到头版画面上说。
+  -- 片头只说一句（片头画面不动，长了就是静止画面）；日期放到头版画面上说，没有头版时另起一张卡。
   todayLine = "今天是" <> dateText <> "，星期" <> weekday <> "。"
   opening =
     scene
       "opening"
       "opening"
       (object ["program" .= cfg.program, "subtitle" .= ("星期" <> weekday)])
-      ([spokenLine ("各位观众早上好，这里是東亞視界" <> cfg.program <> "。本节目由人工智能生成。")] <> concat [[spokenLine todayLine, spokenLine themeLine] | isNothing frontPage])
-  -- 头版画面只有一步：日期加主线超过一步的上限时，主线另起一张大字卡（像参考作品的关键词卡）。
+      [spokenLine ("各位观众早上好，这里是東亞視界" <> cfg.program <> "。本节目由人工智能生成。")]
+  -- 头版画面只有一步：日期加主线（连同两句后面的停顿）超过一步的上限时，主线另起一张大字卡。
   frontScenes
-    | fromIntegral (T.length todayLine + T.length themeLine) / 4.2 <= boardLimit cfg.maxSceneSeconds - 0.5 =
-        [scene "front" "front-page" (object ["page" .= frontPage, "caption" .= ("本期头版" :: Text)]) [spokenLine todayLine, spokenLine themeLine]]
+    | fromIntegral (T.length todayLine + T.length themeLine) / 4.2 + 1 <= boardLimit cfg.maxSceneSeconds - 0.5 = [todayScene [todayLine, themeLine]]
     | otherwise =
-        [ scene "front" "front-page" (object ["page" .= frontPage, "caption" .= ("本期头版" :: Text)]) [spokenLine todayLine]
+        [ todayScene [todayLine]
         , scene "theme" "anchor" (object ["section" .= ("今日主线" :: Text), "text" .= fitText 60 (T.strip rundown.theme)]) [spokenLine themeLine]
         ]
-  -- 今日主线：编导写的一句话，主播在头版画面上说出来；没有时照旧引出提要。
+  todayScene ls = case frontPage of
+    Just _ -> scene "front" "front-page" (object ["page" .= frontPage, "caption" .= ("本期头版" :: Text)]) (map spokenLine ls)
+    Nothing -> scene "front" "anchor" (object ["section" .= ("今天" :: Text), "text" .= (dateText <> " 星期" <> weekday)]) (map spokenLine ls)
+  -- 今日主线：编导写的一句话，主播报完日期直接说；没有时照旧引出提要。
   themeLine = case T.strip rundown.theme of
     "" -> "先来看今天报纸的主要内容。"
-    t ->
-      -- 主线里自带冒号时（“抑物价、保冬供：……”）改成逗号，免得一句里两个冒号。
-      let t' = T.replace "：" "，" t
-       in "今天的新闻有一条主线：" <> (if T.last t' `elem` ("。！？" :: String) then t' else t' <> "。")
+    t -> if T.last t `elem` ("。！？" :: String) then t else t <> "。"
   storyTeasers = [(i, t, scenes) | w <- segments, (i, Just t, scenes) <- w.stories, i `elem` rundown.teasers, not (T.null (T.strip t))]
   imageUses = Map.fromListWith (+) [(t, 1 :: Int) | w <- segments, (_, _, scenes) <- w.stories, s <- scenes, t <- payloadStrings s.payload, isImage t]
   isImage t = "img-" `T.isPrefixOf` t || "web-" `T.isPrefixOf` t

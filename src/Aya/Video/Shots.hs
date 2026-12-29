@@ -89,6 +89,7 @@ module Aya.Video.Shots (
   hintLine,
   limitImageUses,
   rescueKeywords,
+  plainNarration,
   returnedHint,
   positionalHints,
   staticLimit,
@@ -104,6 +105,7 @@ import Aya.Http (Http)
 import Aya.Log (Log)
 import Aya.Search (CommonsFile (..), searchCommons)
 import Aya.Runtime (StepReport (..), arrayOf, choice, compiled, objectOf, stringField, textResult, tshow)
+import Aya.Video.Spoken (lineProblems, markProblems, patternProblems, plainSpoken)
 import Aya.Video.Zz (Zz)
 import Aya.Video.Zz qualified as Zz
 import Data.Aeson
@@ -942,7 +944,7 @@ checkScenes studio maxScene strict scenes = do
         _ -> ""
   pure
     Checked
-      { problems = nub (refProblems <> validateProblems <> evidenceFailure <> evidenceProblems <> claimProblems <> speechProblems <> [hintText h | h <- lint, returned h] <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences])
+      { problems = nub (refProblems <> validateProblems <> evidenceFailure <> evidenceProblems <> claimProblems <> speechProblems <> [hintText h | h <- lint, returned h] <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences] <> concatMap narrationProblems scenes)
       , doubts
       , seconds
       , warnings = warnings <> [hintText h | h <- lint, not (returned h)]
@@ -1007,6 +1009,24 @@ validateBoard studio sb = do
         , metrics = fieldOf "metrics" v
         }
 
+{- | 一个画面的口播稿：禁用的标点、套话与句式（引语只查标点），一句话要在这个画面里说完；
+画面上的标题与要点同样不许用禁用的句式。照抄原文的画面（原文卡、引语卡）不查。
+-}
+narrationProblems :: Scene -> [Text]
+narrationProblems s =
+  [ "镜头“" <> s.sceneId <> "”：" <> p
+  | p <-
+      concat [if l.voice == "quote" then markProblems l.text else lineProblems l.text | l <- s.sentences]
+        <> ["最后一句“" <> clip 24 l.text <> "”没有说完：长句可以在逗号处分成几行、分几步，但要在同一个镜头里用句号收住" | l : _ <- [reverse s.sentences], not (ended l.text)]
+        <> ["画面上的" <> p | s.template `notElem` ["source-card", "quote"], t <- mapMaybe (`Zz.textField` s.payload) ["title", "text", "question"] <> listOf "points" s.payload, p <- patternProblems t]
+  ]
+ where
+  ended t = maybe False (\(_, c) -> c `elem` ("。！？”" :: String)) (T.unsnoc (T.strip t))
+
+-- | 出片前的兜底：没有经过检查的句子（退路里照读的原文、核查改写的句子）里的冒号与破折号换掉。
+plainNarration :: Storyboard -> Storyboard
+plainNarration sb = withScenes [s{sentences = [Line{voice = l.voice, text = plainSpoken l.text, step = l.step, refs = l.refs, pause = l.pause} | l <- s.sentences]} | s <- sb.scenes] sb
+
 -- | 播音稿里不该有的印刷用语与转述套话（真真的 check-speech 之外，本报的要求）。
 broadcastProblems :: Text -> [Text]
 broadcastProblems t =
@@ -1038,7 +1058,7 @@ checkSpeechTool studio defaultVoice =
         Right v ->
           textResult . T.unlines $
             ["约 " <> maybe "?" (T.pack . show . round1) (Zz.numberField "seconds" v) <> " 秒。"]
-              <> case Zz.problemsOf v of
+              <> case Zz.problemsOf v <> maybe [] lineProblems (Zz.textField "text" request) of
                 [] -> ["没有必须改的问题。"]
                 ps -> "必须改：" : map ("- " <>) ps
               <> case listOf "warnings" v of

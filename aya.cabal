@@ -59,6 +59,7 @@ library
     Aya.Video.Footage
     Aya.Video.Proof
     Aya.Video.Shots
+    Aya.Video.Spoken
     Aya.Video.Zz
   build-depends:
     , aeson

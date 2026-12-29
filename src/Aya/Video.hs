@@ -328,7 +328,7 @@ recordEvidence zz logger folder board texts = do
 -}
 finalize :: Zz -> Log -> Storyboard -> IO (Value, Maybe Value)
 finalize zz logger board = do
-  let sb0 = rescueKeywords (limitImageUses board)
+  let sb0 = plainNarration (rescueKeywords (limitImageUses board))
   (problems0, reply0) <- check sb0
   (sb, reply) <- case problems0 of
     [] -> pure (sb0, reply0)

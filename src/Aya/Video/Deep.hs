@@ -29,6 +29,7 @@ import Aya.Steps.Research (Research (..), excluded, newResearch, searchTools)
 import Aya.Types (Item (..))
 import Aya.Video.Footage (Want (..), gatherClips)
 import Aya.Video.Shots
+import Aya.Video.Spoken (markProblems, passageProblems, patternProblems, questionProblems)
 import Control.Concurrent.Async (concurrently, forConcurrently, mapConcurrently, wait, withAsync)
 import Control.Monad (forM, forM_, mfilter)
 import Data.Aeson
@@ -237,7 +238,7 @@ data PartPlan = PartPlan
   , points :: [Text]
   -- ^ 这一部分只讲的两三个要点。
   , handOff :: Text
-  -- ^ 结尾抛给下一部分（最后一部分：抛给结尾）的问题。
+  -- ^ 下一部分（最后一部分：结尾）从哪件事接着讲。只给撰稿看，不念出来。
   }
 
 instance FromJSON PartPlan where
@@ -341,16 +342,16 @@ outlineSystem env =
     , "全片结构：片头 → 冷开场（约 25 秒，用一个最抓人的事实或场景开场）→ 4 到 6 个部分（每部分前有章节卡，写部分标题与一个问题）→ 结尾（约 30 秒）→ 资料卡 → 片尾。"
     , ""
     , "我们学的是几位做国际观察与历史讲述的视频作者。他们的片子好看，靠的是这几样，提纲要替撰稿安排好："
-    , "· 冷开场先抓人，再抛问题。常用四种开法：反常（“说起电信诈骗，大家想到东南亚；最近被押回国的一批，却来自一个非洲岛国”）；矛盾（查出了毒，追责的条款却被删了）；流行说法与事实的落差（“有人说这是某某统治北欧的开始，事实如何？”）；和观众的关系（这件事会怎样落到普通人身上）。"
+    , "· 开头直接进入一件具体的事：哪一天、在哪里、谁做了什么（例如“1946年3月6日，在越南的第三大城市海防，一群越南人正在街上庆祝中国军队打赢了法国人”）。事情本身有意思就够了，不设悬念，不抛问题。"
     , "· 讲一个观众陌生的国家或地区，先花半分钟给一个能想象的样子：在哪里、多大、多少人、靠什么过日子，用观众熟悉的东西作比（比较的数字要在材料里），再进入历史与今天。"
     , "· 历史像讲故事：从一个转折点讲起，有人物、有选择、有后果，一步步讲到今天为什么会这样；年份交给画面。"
-    , "· 每部分都在推进同一个问题，部分与部分之间用一个新问题接上，观众始终知道“我们讲到哪一步了”。"
+    , "· 各部分顺着一件事的前因后果往下讲，前一部分停在哪里，后一部分就从哪里接着讲，不靠设问来衔接。"
     , ""
     , "先定主线，再排各部分。观众反映以前的片子信息太多、没有主线、各部分各讲各的，串不起来，看着累也无聊。这一次："
-    , "· spine.question：全片只回答一个问题（不超过 30 字），观众能用一句话复述。例如“日本为什么敢把核潜艇写进文件，却不敢碰‘不运进’？”，而不是“日本安保政策的方方面面”。"
+    , "· spine.question：全片只回答一个问题（不超过 30 字），观众能用一句话复述。例如“日本为什么把核潜艇写进了文件”，而不是“日本安保政策的方方面面”。这是给撰稿定方向用的，配音里不用念出来。"
     , "· spine.answer：看完全片，观众应当记住的一句话结论（不超过 60 字）。"
     , "· spine.thread：贯穿全片的一条具体线索（不超过 40 字）：一句原话、文件里的一行字、一个人、一个地方或一个数字。冷开场把它摆出来，各部分在关键处回扣它，结尾落回它。"
-    , "· 每个部分都是回答这个问题的一步：advances 写这一部分推进了什么（不超过 40 字）；hand_off 写这一部分结尾抛出的问题（不超过 30 字），下一部分正好接着回答；最后一部分的 hand_off 引向结尾。各部分连起来读，应当是一条完整的论证，而不是几篇并列的短文。"
+    , "· 每个部分都是回答这个问题的一步：advances 写这一部分推进了什么（不超过 40 字）；hand_off 用一句陈述写下一部分从哪件事接着讲（不超过 30 字），最后一部分写结尾落在哪里。各部分连起来读，应当是一个从头讲到尾的故事，而不是几篇并列的短文。片名、部分标题与 question 会上画面，不许用“某某了，某某却……”“……，为什么某某还（却）……”“要……，先把……弄清楚”这几种句式，question 写成平常的短句或短问句，例如“地图是谁画的”。"
     , "· 少而透：每部分只讲 2 到 3 个要点（points，每条不超过 30 字）。一个要点讲清楚来龙去脉、配一个具体的例子、场景或人物，比罗列五个事实好。和主线无关的事实，即使材料里有、即使有新闻价值，也不讲。"
     , "· 数字与人名要节制：每部分要观众记住的数字不超过 3 个，新出场的人物不超过 3 个；年代多的背景交给大事记画面，配音只讲转折点。"
     , ""
@@ -368,7 +369,7 @@ outlineSystem env =
     , "4. 画面（visuals）：电视靠画面说话，画面以照片与实拍为主（story、footage、montage、collage、satellite），文字卡只是退路，每个部分至少要有两个照片或图表画面。至少一个部分有大事记（collage 剪报拼贴或 timeline），“背景”部分一定要有；至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；有分量的原话用 quote，各方说法用 voices。地图 map 与关系图 diagram 是点缀，不能挤掉照片：全片写了 map 的部分不超过 3 个，写了 diagram 的不超过 2 个，只给非看图不能明白的地方；同一片地区的地图不要在几个部分里重复。"
     , "   image_queries：每部分写 2 到 3 个到维基共享资源（Wikimedia Commons）找照片的检索词，用英文或当地文字，写具体的地方、设施、人物或场景（例如“Toktogul Dam”“Bishkek thermal power plant”“Shavkat Mirziyoyev”），不要写抽象的概念；除了主体，也写一两个地点与场景（街道、河流、港口、市场、旧照片，例如“Mae Sai border bridge”“Shan State village”），给背景与过渡句配画面；讲历史的部分可以检索历史照片（例如“Burma 1947 Panglong Conference”）。程序按它找照片分给这一部分。不要找地图。不要检索中国的机构、会议与官员（例如“中国外交部记者会”）：维基共享资源上同名的照片多是台湾当局的，中方的画面用本报配图与材料网页里的图。"
     , "5. 各部分秒数合计约 " <> tshow (round (cfg.targetMinutes * 60 - fixedSeconds 5) :: Int) <> " 秒（全片 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，减去片头、冷开场、章节卡、结尾等约 " <> tshow (round (fixedSeconds 5) :: Int) <> " 秒），每部分 120 到 300 秒。时间多花在把要点讲透上，不要拿更多事实去填；配图少、只能靠大事记与图表撑画面的部分（常常是“背景”）不要超过 240 秒，宁可拆成两部分。"
-    , "6. cold_open 写冷开场怎样摆出线索（thread）、引出全片的问题；ending 写结尾怎样回答全片的问题（spine.answer）、落回线索（不加新事实）。"
+    , "6. cold_open 写冷开场讲哪一件具体的事、怎样带出线索（thread）；ending 写结尾怎样回答全片的问题（spine.answer）、落回线索（不加新事实）。"
     , "最后调用一次 submit_outline 交稿；没有通过检查时按问题清单改正后重交。"
     ]
       <> policyLines env.config
@@ -406,7 +407,7 @@ outlineTool env desk slot =
                 ]
             )
         )
-      , ("cold_open", S.Required (stringField "冷开场怎样摆出线索、引出全片的问题"))
+      , ("cold_open", S.Required (stringField "冷开场讲哪一件具体的事、怎样带出线索"))
       , ( "parts"
         , S.Required
             ( arrayOf
@@ -416,7 +417,7 @@ outlineTool env desk slot =
                     , ("kind", S.Required (choice partKinds "类型"))
                     , ("advances", S.Required (stringField "这一部分在主线上推进了什么，不超过 40 字"))
                     , ("points", S.Required (arrayOf (stringField "一个要点，不超过 30 字") 2 "只讲的 2 到 3 个要点"))
-                    , ("hand_off", S.Required (stringField "结尾抛给下一部分的问题（最后一部分：引向结尾），不超过 30 字"))
+                    , ("hand_off", S.Required (stringField "用一句陈述写下一部分从哪件事接着讲（最后一部分写结尾落在哪里），不超过 30 字"))
                     , ("brief", S.Required (stringField "这几个要点怎么讲、用哪个例子、用哪些材料，不超过 200 字"))
                     , ("materials", S.Required (arrayOf (stringField "材料编号") 2 "用到的材料"))
                     , ("seconds", S.Required (S.num S.defaultNumberOptions{S.numberAnnotations = annotated "秒数"}))
@@ -435,6 +436,7 @@ outlineProblems :: Env -> Map.Map Text Text -> Outline -> [Text]
 outlineProblems env texts o =
   [ "片名有 " <> tshow (T.length o.filmTitle) <> " 字，不超过 24 字" | T.length o.filmTitle > 24 ]
     <> [ "要有 4 到 6 个部分" | n < 4 || n > 6 ]
+    <> [ "上画面的" <> p | t <- o.filmTitle : concat [[x.title, x.question] | x <- o.parts], p <- patternProblems t ]
     <> [ "spine 的 " <> field <> " 不能空" | (field, v) <- [("question", o.spine.question), ("answer", o.spine.answer), ("thread", o.spine.thread)], T.null (T.strip v) ]
     <> [ "spine.question 有 " <> tshow (T.length o.spine.question) <> " 字，不超过 30 字：全片只回答一个问题" | T.length o.spine.question > 30 ]
     <> [ "spine.answer 有 " <> tshow (T.length o.spine.answer) <> " 字，不超过 60 字" | T.length o.spine.answer > 60 ]
@@ -448,7 +450,7 @@ outlineProblems env texts o =
           <> [ "第 " <> tshow k <> " 部分要有 2 到 3 个要点（points），现在 " <> tshow (length p.points) <> " 个：只讲最要紧的" | length p.points < 2 || length p.points > 3 ]
           <> [ "第 " <> tshow k <> " 部分的要点“" <> clip 20 pt <> "”超过 30 字" | pt <- p.points, T.length pt > 30 ]
           <> [ "第 " <> tshow k <> " 部分要写 advances（在主线上推进了什么）" | T.null (T.strip p.advances) ]
-          <> [ "第 " <> tshow k <> " 部分要写 hand_off（结尾抛给下一部分的问题）" | T.null (T.strip p.handOff) ]
+          <> [ "第 " <> tshow k <> " 部分要写 hand_off（下一部分从哪件事接着讲）" | T.null (T.strip p.handOff) ]
           <> [ "第 " <> tshow k <> " 部分的 brief 有 " <> tshow (T.length p.brief) <> " 字，不超过 200 字：写要点怎么讲，不要罗列事实" | T.length p.brief > 240 ]
       | (k, p) <- zip [1 :: Int ..] o.parts
       ]
@@ -688,10 +690,10 @@ partSystem env studio =
     , "· 只讲分给你的 2 到 3 个要点。每个要点讲清楚是什么、为什么、意味着什么，配一个具体的例子、场景或人物；材料里与主线无关的内容，再有新闻价值也不写。宁可少讲，讲透。"
     , "· 时间花在解释与例子上，不要用更多的事实去填满时长。"
     , "· 数字要节制：一句话最多一个数字，配音里的数字（日期、年份也算）每分钟不超过 " <> number numbersPerMinute <> " 个（“背景”部分 " <> number backgroundNumbersPerMinute <> " 个），程序会数；关键数字交给数字卡、图表，大事记的年份交给画面。人名、机构名只留必需的，第一次出现时交代是谁。"
-    , "· 这一部分的最后一两句收束这一部分的结论，并自然地引出下一部分要回答的问题（见“结尾抛出的问题”）；在关键处回扣全片的线索，但不要每段都重复。章节开头的承上启下由统稿写，你从第一个要点直接讲起。"
+    , "· 这一部分讲到最后一件事就停，不总结，不抛问题，不预告下一部分。“接下去”一栏只是让你知道下一部分从哪里讲起，好在合适的地方收住，不要念出来。章节开头的承上启下由统稿写，你从第一个要点直接讲起。"
     , ""
     , "写法："
-    , "1. 按后面附的播音稿规范写，尤其是第一节“讲法”：像一个懂行的人讲给朋友听，不写成论文，也不写成通稿。从一个具体的人、场景、文件或反常的事实讲起；替观众问出“为什么”“凭什么”“然后呢”，再回答；每个事实接上它的后果（“这就意味着……”“结果呢……”）；讲各方时说出每一方要什么、怕什么；关键数字配一个材料里的参照；讲历史像讲故事，从转折点讲起，交代谁做了什么、为什么、结果怎样。短句为主，口语，可以用“我们”“咱们”。篇幅按分配的秒数写，大约每秒 4 个字，误差不超过 12%。"
+    , "1. 按后面附的播音稿规范写，尤其是第一节“讲法”：像一个懂行的人把这段事从头讲给朋友听，不写成论文，也不写成通稿。按时间或因果顺着讲，说清楚谁想要什么、于是做了什么、别人怎么应对、后来怎样，用“因为”“所以”“但是”“后来”“当时”把事情连成完整的长句，一句话一般 25 到 45 个字；关键数字配一个材料里的参照。几乎不用问句（一个部分最多 1 个），不自问自答，不写悬念、点题、比喻和警句。冒号、破折号与规范里列出的禁用句式一处都不许有，程序会退回。口语，可以用“我们”“咱们”。篇幅按分配的秒数写，大约每秒 4 个字，误差不超过 12%。"
     , "2. 事实只能来自材料：数字、日期、人名、引语与原文一致，不编造，拿不准的不写。材料不够时可以检索、细读，读到的网页会登记为新材料。"
     , "3. 每句配音的 refs 写支持这句话的材料编号；含数字、日期、人名、引语的句子必须写。程序会逐句核对句中的数字，核对不上的交给核查，核查不通过的句子会被删掉。"
     , "4. 镜头：画面以真实的画面为主。我们学的那几位作者，屏幕上几乎一直是实拍、照片、老照片与资料片，几秒一换，文字只在字幕里；文字卡（anchor、figures、quote、voices、timeline）是没有画面时的退路。程序会查：照片与实拍画面至少占这一部分的一半（图库的图不够时按每张图约 7 秒算）。照片用 story：title 是屏幕标题（不超过 14 字，写这个画面的要点，不要写部分标题），image 写图片编号，分 2 到 3 步、每步换一张不同的图（第 2、3 步的图写进 images）。只用分给这一部分的图（见下面的图库），或用 find_images 从材料网页另找的图；标着“小图”的尽量不用。图库里的资料照片（人物、建筑、城市、河流、矿区）可以配背景、地点与过渡的句子，但不要拿它当成当天的现场来讲。没有专门画面的过渡句用 keyword 压在前一个照片上，不要停在主持卡上念。连续的文字画面不超过 70 秒，开头 30 秒内、结尾最后 40 秒内要有照片（前后都接着章节卡）。"
@@ -700,7 +702,7 @@ partSystem env studio =
     , "   活照片与空间：story 的横幅照片有前景、背景层次时写 motion: parallax（景深视差，人像特写不用），或写 data.detail 推到照片里的一个框；同一事件的 3 到 4 张照片用 montage 快速连切；讲历史时用 collage（剪报拼贴，代替部分大事记文字卡，每条写年份与说明，evidence 逐字摘自材料）；交代地点用 satellite（卫星影像从地区推到地点，place 先用 locate 查，查不到的换附近的城市）。"
     , "   地图、人物与关系：讲几个国家的位置、一条河流经哪里、几座城的相对位置时，用 make_map 做地图（view 选视野，highlight 给相关国家着色，pins 按讲到的次序写要标的地点），再用 map 画面，一步标出一个地点，讲到它时再出现。第一次讲到一位关键人物时可以用 person 人物卡（image 写图库里他的照片，没有就不写；name 姓名，identity 身份，points 二到四条、逐条出现、一步一条），一个部分最多一张。谁控制谁、货与钱怎么流、几方的关系用 diagram 关系图（layout 选流程、谱系或环形，nodes 三到八个，edges 写箭头与线上的字；按 focus 分步，讲到谁圈出谁）。两三方并排比（两国做法、改革前后）用 compare，一行比一件事，每行 evidence 逐字摘自材料。map 与 diagram 只有“打算用的画面”里列了才能用；这四种每种一个部分最多一张，不算照片画面，不能挤掉照片。"
     , "   原文卡：有分量的原话、关键数字的出处、条约与法律条文，用 source-card 代替引语卡与主持卡：paragraphs 从材料原文里逐字摘一两段（不翻译、不改写，合计不超过 200 字或 120 个词），highlight 是其中要划出的那一句（逐字），title 照抄原文标题（超过 60 字的只抄前半句），media 写媒体或机构名，lang 写原文语言（ja、ko、en、ru、zh……），points 写一到三条中文要点（逐条出现，配音分步对应），各句 refs 写这份材料的编号。过渡句可以用 keyword（关键词叠在前一个画面上，停 2 到 4 秒），只能紧接在 story、footage、montage、satellite 后面。"
-    , "5. 画面节奏：每个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字，超过就分步（story 换图，timeline、figures、chart、voices 逐项出现）或拆成几个镜头。文字卡的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次，60 秒内不能重复。画面要有变化，不要连续用同一个模板超过三次。"
+    , "5. 画面节奏：每个画面每一步的配音不超过 " <> tshow (round cfg.maxSceneSeconds :: Int) <> " 秒，也就是同一步的几句合计不超过约 " <> tshow (stepChars cfg) <> " 字。不要为了这个上限把话写碎：一句长话在逗号处分成两行，前一行以逗号结尾，后一行的 step 加 1（换下一张图），两行都写 refs，念出来仍是一句；一句话要在同一个镜头里说完。再长就分步（story 换图，timeline、figures、chart、voices 逐项出现）或拆成几个镜头。文字卡的每一步同样不超过这个长度，否则画面长时间不动：anchor 与 quote 只有一步，话多就拆成两张要点不同的卡，或改用照片、数字卡。同一张图全片最多用两次，60 秒内不能重复。画面要有变化，不要连续用同一个模板超过三次。"
     , "6. 字幕与画面上不写链接；称谓与措辞按写作规范。只写这一部分，不写全片的开场白与结束语，不重复其他部分的内容。"
     , "7. 拿不准的句子先用 check_speech 查；版式拿不准时用 preview_scene 看文字是否放得下。最后调用一次 submit_part 交稿；没有通过检查时按问题清单逐条改正后重交。"
     , ""
@@ -727,10 +729,10 @@ partPrompt env feature outline ms texts images clips k plan =
          ]
       <> [ ""
          , "你写第 " <> tshow k <> " 部分“" <> plan.title <> "”（" <> plan.kind <> "），约 " <> tshow (round plan.seconds :: Int) <> " 秒、" <> tshow (round (plan.seconds * 4) :: Int) <> " 字。要回答的问题：" <> plan.question
-         , "上一部分结尾抛出的问题（章节导语会接住它）：" <> (if k == 1 then "（第一部分，接冷开场：" <> outline.coldOpen <> "）" else maybe "" (.handOff) (lookup (k - 1) (zip [1 ..] outline.parts)))
+         , "上一部分讲到哪里（章节导语会接上）：" <> (if k == 1 then "（第一部分，接冷开场：" <> outline.coldOpen <> "）" else maybe "" (.handOff) (lookup (k - 1) (zip [1 ..] outline.parts)))
          , "这一部分在主线上推进的一步：" <> plan.advances
          , "只讲这几个要点：" <> T.intercalate "；" plan.points
-         , "结尾抛出的问题（最后一两句引出它）：" <> plan.handOff
+         , "接下去（下一部分从这里讲起，不要念出来）：" <> plan.handOff
          , "怎么讲：" <> plan.brief
          , "打算用的画面：" <> (if null plan.visuals then "自定" else T.intercalate "、" plan.visuals)
          , ""
@@ -800,6 +802,8 @@ partTool env desk available others ownClips k plan slot =
                  , used > most
                  ]
               <> unsourced
+              <> passageProblems "这一部分的配音" [[l.text | l <- s.sentences, l.voice /= "quote"] | s <- scenes]
+              <> questionProblems "这一部分的配音" 1 [l.text | s <- scenes, l <- s.sentences, l.voice /= "quote"]
               <> checked.problems
               <> [ "这一部分约 " <> tshow (round got :: Int) <> " 秒，分配的是 " <> tshow (round plan.seconds :: Int) <> " 秒，" <> (if got > plan.seconds then "请删减" else "请补充")
                  | abs (got - plan.seconds) > 0.12 * plan.seconds
@@ -932,13 +936,13 @@ editSystem env studio =
     , "这部片子只回答一个问题，有一条贯穿全片的线索（见下面的“全片的问题”“线索”）。观众反映以前的片子信息太多、没有主线、各部分串不起来。你的任务是把各部分串成一条主线：观众任何时候都知道片子在回答什么、现在走到了哪一步。"
     , ""
     , "要做的："
-    , "1. cold_open：冷开场，2 到 5 句、约 25 秒，用片中最抓人的一个事实或场景把线索摆出来，最后一句抛出全片的问题。开法见播音稿规范第一节：反常、矛盾、流行说法与事实的落差，或者它和观众的关系；不要用“今天我们来聊”“本期节目”开头。hook 是冷开场字幕条上的一句钩子（不超过 14 字，例如“电表一过三千瓦就断电”），不要写“开篇”。cold_open_images 写 1 到 3 张图（只从下面列出的可用的图里选），冷开场按句分步，每步换一张。"
-    , "2. chapters：每个部分开头的章节导语，1 到 2 句、合计不超过 " <> tshow (stepChars cfg) <> " 字：先用半句接住上一部分的结论或它抛出的问题，再说这一部分要解决主线上的哪一步（章节卡上已经写了标题与问题，不要照读）。"
-    , "3. ending：结尾，3 到 5 句、约 30 秒：回答全片的问题（结论见下面），落回冷开场的线索，最后落在观众需要关注的地方；不加新的事实与数字，不把各部分逐一复述一遍。每句另写 point：这句的要点（不超过 20 字），结尾的画面上逐张显示，每张不同。ending_images 写 1 到 2 张图，结尾开头的几句配这几张照片（例如回到冷开场的画面），免得片尾全是文字卡；要选与上次出现相隔一分钟以上的图。"
+    , "1. cold_open：冷开场，2 到 6 句、约 25 秒，直接讲一件具体的事（哪一天、在哪里、谁做了什么），带出线索，最后一句平平常常地说这部片子要讲什么（例如“这条边界是怎么划乱的，得从1907年讲起。”）。不设悬念，不用问句，不用“谁也没想到”；也不要用“今天我们来聊”“本期节目”开头。hook 是冷开场字幕条上的一句话（不超过 14 字，写具体的事实，例如“电表一过三千瓦就断电”），不要写“开篇”。cold_open_images 写 1 到 3 张图（只从下面列出的可用的图里选），冷开场按句分步，每步换一张。"
+    , "2. chapters：每个部分开头的章节导语，1 到 2 句、合计不超过 " <> tshow (stepChars cfg) <> " 字：一句陈述，说接下来讲哪件事，像讲故事的人换一段时顺口说的话（例如“这套地图是1907年前后画的，当时泰国还叫暹罗。”）。不用问句，不总结上一部分，也不照读章节卡上的标题与问题。"
+    , "3. ending：结尾，3 到 6 句、约 30 秒：用平常的话把结论说出来（见下面），讲清楚事情现在停在哪里、下一件定下来的事是什么，说完就收；不用问句，不写对仗的句子和警句，不展望，不呼吁，不加新的事实与数字，不把各部分逐一复述一遍。每句另写 point：这句的要点（不超过 20 字），结尾的画面上逐张显示，每张不同。ending_images 写 1 到 2 张图，结尾开头的几句配这几张照片（例如回到冷开场的画面），免得片尾全是文字卡；要选与上次出现相隔一分钟以上的图。"
     , "4. delete：各部分之间重复的画面，以及离主线太远、删了不影响回答全片问题的枝节画面（写画面编号）；重复的删掉后面的那个，背景交代重复的保留第一次。"
-    , "5. rewrites：改顺衔接（尤其是各部分最后一两句与下一部分的接口）、改掉前后矛盾的说法、补上第一次出现时缺的交代（例如政党、机构是什么）、把堆砌的数字改成观众听得懂的说法。写画面编号、第几句（从 1 数）与改后的整句；改写不能加入原句没有的数字。"
+    , "5. rewrites：改顺衔接，改掉前后矛盾的说法，把读起来像书面总结、设问、警句的地方改成平常的叙述，补上第一次出现时缺的交代（例如政党、机构是什么）、把堆砌的数字改成观众听得懂的说法。写画面编号、第几句（从 1 数）与改后的整句；改写不能加入原句没有的数字。"
     , "冷开场与结尾的句子同样写 refs（材料编号）。全片时长目标 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，误差不超过 7%：太长就多删重复，太短就少删。"
-    , "按后面附的播音稿规范写，尤其是第一节“讲法”。最后调用一次 submit_edit 交稿；没有通过检查时改正后重交。"
+    , "按后面附的播音稿规范写，尤其是第一节“讲法”。冒号、破折号与规范里列出的禁用句式一处都不许有。一步放不下的长句在逗号处分成两条，前一条以逗号结尾。最后调用一次 submit_edit 交稿；没有通过检查时改正后重交。"
     ]
       <> policyLines env.config
       <> ["", studio.guide, "", env.style]
@@ -958,7 +962,7 @@ editPrompt outline openers written =
     ]
       <> (if null openers then [] else "冷开场与结尾可用的图（同一张图全片最多用两次，片中已用两次的不能再用）：" : map ("- " <>) openers <> [""])
       <> concat
-        [ ["## 第 " <> tshow k <> " 部分：" <> plan.title <> "（" <> plan.kind <> "）——" <> plan.question, "推进：" <> plan.advances <> "；结尾抛出：" <> plan.handOff] <> concatMap sceneLines scenes <> [""]
+        [ ["## 第 " <> tshow k <> " 部分：" <> plan.title <> "（" <> plan.kind <> "）——" <> plan.question, "推进：" <> plan.advances <> "；接下去：" <> plan.handOff] <> concatMap sceneLines scenes <> [""]
         | (k, plan, scenes) <- written
         ]
  where
@@ -1010,8 +1014,13 @@ editTool env desk outline written slot =
                    , let extra = [d | d <- numbersIn t, d `notElem` numbersIn l.text]
                    , not (null extra)
                    ]
-                <> [ "冷开场要 2 到 5 句" | length edit.coldOpen < 2 || length edit.coldOpen > 5 ]
-                <> [ "结尾要 3 到 5 句" | length edit.endingLines < 3 || length edit.endingLines > 5 ]
+                <> questionProblems "冷开场" 0 (map (.lineText) edit.coldOpen)
+                <> questionProblems "章节导语" 0 (concatMap snd edit.chapterLines)
+                <> questionProblems "结尾" 0 (map (.lineText) edit.endingLines)
+                <> [ "画面 " <> sid <> " 改写的“" <> clip 24 t <> "”成了问句：直接说出来" | (sid, j, t) <- edit.rewrites, T.any (== '？') t, Just l <- [originalLine sid j], not (T.any (== '？') l.text) ]
+                <> [ "hook " <> p | Just h <- [edit.hook], p <- patternProblems h ]
+                <> [ "冷开场要 2 到 6 句" | length edit.coldOpen < 2 || length edit.coldOpen > 6 ]
+                <> [ "结尾要 3 到 6 句" | length edit.endingLines < 3 || length edit.endingLines > 6 ]
                 <> [ "结尾不加新数字：“" <> clip 24 l.lineText <> "”" | l <- edit.endingLines, T.any isDigit l.lineText, null l.lineRefs ]
                 <> [ "cold_open_images 里的 " <> i <> " 不是已知的图片编号" | i <- edit.coldImages, not (Map.member i known) ]
                 <> [ "cold_open_images 最多 3 张" | length edit.coldImages > 3 ]
@@ -1053,11 +1062,11 @@ editTool env desk outline written slot =
   endingLine = objectOf [("text", S.Required (stringField "一句")), ("point", S.Required (stringField "这句的要点，不超过 20 字，上画面")), ("refs", S.Optional (arrayOf (stringField "材料编号") 0 "出处"))]
   schema =
     objectOf
-      [ ("cold_open", S.Required (arrayOf (line "一句") 2 "冷开场，2 到 5 句"))
+      [ ("cold_open", S.Required (arrayOf (line "一句") 2 "冷开场，2 到 6 句"))
       , ("hook", S.Required (stringField "冷开场字幕条上的钩子句，不超过 14 字"))
       , ("cold_open_images", S.Optional (arrayOf (stringField "图片编号") 0 "冷开场的图，1 到 3 张，按句分步换图"))
       , ("chapters", S.Required (arrayOf (objectOf [("part", S.Required (intField "第几部分" 1 6)), ("lines", S.Required (arrayOf (stringField "一句") 1 ("章节导语，1 到 2 句，合计不超过 " <> tshow (stepChars cfg) <> " 字")))]) 1 "各部分的章节导语"))
-      , ("ending", S.Required (arrayOf endingLine 3 "结尾，3 到 5 句，每句带要点"))
+      , ("ending", S.Required (arrayOf endingLine 3 "结尾，3 到 6 句，每句带要点"))
       , ("ending_images", S.Optional (arrayOf (stringField "图片编号") 0 "结尾开头几句配的图，1 到 2 张"))
       , ("delete", S.Optional (arrayOf (stringField "画面编号") 0 "删去的画面"))
       , ("rewrites", S.Optional (arrayOf (objectOf [("scene", S.Required (stringField "画面编号")), ("line", S.Required (intField "第几句" 1 20)), ("text", S.Required (stringField "改后的整句"))]) 0 "改写"))
@@ -1071,7 +1080,7 @@ fallbackEdit feature outline =
     { coldOpen = [LineInput{lineText = s, lineVoice = Nothing, lineStep = Nothing, lineRefs = ["F1"], linePoint = Nothing} | s <- take 2 summary]
     , hook = Nothing
     , coldImages = ["img-F1" | isJust feature.image]
-    , chapterLines = [(k, [p.question]) | (k, p) <- zip [1 ..] outline.parts]
+    , chapterLines = [(k, ["接下来说" <> p.title <> "。"]) | (k, p) <- zip [1 ..] outline.parts]
     , endingLines = [LineInput{lineText = s, lineVoice = Nothing, lineStep = Nothing, lineRefs = ["F1"], linePoint = Nothing} | s <- lastN 2 summary]
     , endingImages = []
     , deletes = []
@@ -1096,7 +1105,7 @@ applyEdit chars filmTitle edit written =
              | (k, group) <- zip [(if null coldShown then 1 else 2) :: Int ..] coldRest
              ]
     , chapterCards =
-        [ scene ("ch" <> tshow k) "chapter" (object ["number" .= k, "total" .= length written, "title" .= plan.title, "question" .= plan.question]) [narrated t | t <- fromMaybe [plan.question] (lookup k edit.chapterLines)]
+        [ scene ("ch" <> tshow k) "chapter" (object ["number" .= k, "total" .= length written, "title" .= plan.title, "question" .= plan.question]) [narrated t | t <- fromMaybe ["接下来说" <> plan.title <> "。"] (lookup k edit.chapterLines)]
         | (k, plan, _) <- written
         ]
     , bodies =
@@ -1157,6 +1166,8 @@ instance ToJSON Verdict where
 data Claim = Claim
   { key :: Text
   , sentence :: Text
+  , whole :: Text
+  -- ^ 这一行所在的整句（一句话可以在逗号处分成几行）。
   , refs :: [Text]
   , passages :: [(Text, Text)]
   , doubt :: Maybe Text
@@ -1169,7 +1180,7 @@ runFactCheck env desk edited doubts = do
   texts <- readIORef desk.studio.sources
   let scenes = edited.opening <> concat [s | (_, _, s) <- edited.bodies] <> edited.closing
       claims =
-        [ Claim{key, sentence = l.text, refs = l.refs, passages = relevantPassages texts l.refs l.text, doubt = lookup (s.sceneId, l.text) doubtIndex}
+        [ Claim{key, sentence = l.text, whole = T.concat [x.text | (i, x) <- zip [1 ..] s.sentences, i `elem` together s j], refs = l.refs, passages = relevantPassages texts l.refs l.text, doubt = lookup (s.sceneId, l.text) doubtIndex}
         | s <- scenes
         , (j, l) <- zip [1 :: Int ..] s.sentences
         , let key = s.sceneId <> "#" <> tshow j
@@ -1203,8 +1214,8 @@ checkSystem =
     [ "你是幻想乡新闻社《東亞視界》视频部的核查编辑。下面是专题片解说词里需要核对的句子，每句附有它注明的出处，以及程序从材料原文里找出的最相关的几段。"
     , "逐句判断原文是否支持这句话：数字、日期、人名、职务、引语、因果与先后是否一致；没有原文支持的推断与夸大也算不支持。"
     , "· keep：原文支持；"
-    , "· rewrite：大体有据但有出入，text 写改正后的整句（只用原文里有的事实与数字，保持口语，不比原句长）；"
-    , "· delete：原文不支持且无法改正。"
+    , "· rewrite：大体有据但有出入，text 写改正后的整句（只用原文里有的事实与数字，保持口语，不比原句长，不用冒号、破折号，原句以逗号结尾的仍以逗号结尾）；"
+    , "· delete：原文不支持且无法改正。以逗号结尾的是半句，附有整句；删掉其中一半，整句都会删掉，能改正的尽量 rewrite。"
     , "给出的段落是程序按字面从材料里检索的，可能漏掉原文的其他部分，尤其是外文材料（日文、韩文、英文等）与中文句子字面不同，往往检索不准。段落里找不到依据时，先用 view_material 看注明的出处的全文再下结论；看过全文仍找不到依据才 delete。常识性的背景交代（例如首都、国名）可以保留。注明“存疑”的句子是程序比对数字时没有找到相符原文的，重点核对。reason 写一句理由。"
     , "最后调用一次 submit_verdicts，每句都要给结论。"
     ]
@@ -1213,7 +1224,7 @@ checkPrompt :: [Claim] -> Text
 checkPrompt claims =
   T.unlines $
     concat
-      [ [ "## " <> c.key <> "：" <> c.sentence
+      [ [ "## " <> c.key <> "：" <> c.sentence <> (if c.whole == c.sentence then "" else "（整句：" <> c.whole <> "）")
         , "出处：" <> (if null c.refs then "没有注明" else T.intercalate "、" c.refs) <> maybe "" ("；存疑：" <>) c.doubt
         ]
           <> ["> [" <> source <> "] " <> passage | (source, passage) <- c.passages]
@@ -1242,6 +1253,7 @@ verdictTool claims slot =
                        extra = [d | d <- numbersIn t, d `notElem` allowed]
                  , not (null extra)
                  ]
+              <> [ v.key <> " 的改写" <> p | v <- verdicts, v.verdict == "rewrite", Just t <- [v.text], p <- markProblems t <> patternProblems t ]
               -- 改长了，画面的那一步就可能超过时长上限，出片前整个画面会被去掉。
               <> [ v.key <> " 的改写有 " <> tshow (T.length t) <> " 字，原句 " <> tshow (T.length c.sentence) <> " 字：改写不能比原句长，删掉没有依据的部分即可"
                  | v <- verdicts
@@ -1292,15 +1304,35 @@ applyVerdicts verdicts edited =
   decided = Map.fromList [(v.key, v) | v <- verdicts]
   fix s =
     let kept =
-          [ maybe (Just l) (decide l) (Map.lookup (s.sceneId <> "#" <> tshow j) decided)
+          [ if any (dropped s) (together s j) then Nothing else maybe (Just l) (decide l) (verdictOf s j)
           | (j, l) <- zip [1 :: Int ..] s.sentences
           ]
         remaining = [l | Just l <- kept]
      in if null remaining then Nothing else Just (renumber s remaining)
+  verdictOf s j = Map.lookup (s.sceneId <> "#" <> tshow j) decided
+  dropped s j = maybe False ((== "delete") . (.verdict)) (verdictOf s j)
   decide l v = case v.verdict of
     "delete" -> Nothing
-    "rewrite" | Just t <- v.text -> Just Line{voice = l.voice, text = T.strip t, step = l.step, refs = l.refs, pause = l.pause}
+    "rewrite" | Just t <- v.text -> Just Line{voice = l.voice, text = sameEnding l.text (T.strip t), step = l.step, refs = l.refs, pause = l.pause}
     _ -> Just l
+
+-- | 与第 @j@ 行同属一句话的几行（从 1 数）：前一行没有用句号收住的，后一行接着它。
+together :: Scene -> Int -> [Int]
+together s j = headOr [j] [g | g <- groups, j `elem` g]
+ where
+  groups = go (zip [1 ..] s.sentences)
+  go [] = []
+  go xs =
+    let (open, rest) = break (closed . snd) xs
+     in map fst (open <> take 1 rest) : go (drop 1 rest)
+  closed l = l.voice == "quote" || maybe False ((`elem` ("。！？”" :: String)) . snd) (T.unsnoc (T.strip l.text))
+
+-- | 改写的半句仍以逗号结尾，整句仍以句号结尾。
+sameEnding :: Text -> Text -> Text
+sameEnding old new
+  | "，" `T.isSuffixOf` old = T.dropWhileEnd (`elem` ("，。" :: String)) new <> "，"
+  | "，" `T.isSuffixOf` new = T.dropEnd 1 new <> "。"
+  | otherwise = new
 
 -- | 删句以后，步号排成从 1 起连续的。
 renumber :: Scene -> [Line] -> Scene
