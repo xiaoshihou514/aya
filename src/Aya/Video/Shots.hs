@@ -1023,9 +1023,18 @@ narrationProblems s =
  where
   ended t = maybe False (\(_, c) -> c `elem` ("。！？”" :: String)) (T.unsnoc (T.strip t))
 
--- | 出片前的兜底：没有经过检查的句子（退路里照读的原文、核查改写的句子）里的冒号与破折号换掉。
+{- | 出片前整理口播稿：没有经过检查的句子（退路里照读的原文、核查改写的句子）里的冒号与破折号换掉；
+一句话在逗号处分成两行的，两行之间不另加停顿。配音逐行合成，每行末尾自带约半秒，正好是逗号的停顿；
+再加句间停顿就有近一秒，听着像两句。
+-}
 plainNarration :: Storyboard -> Storyboard
-plainNarration sb = withScenes [s{sentences = [Line{voice = l.voice, text = plainSpoken l.text, step = l.step, refs = l.refs, pause = l.pause} | l <- s.sentences]} | s <- sb.scenes] sb
+plainNarration sb = withScenes [s{sentences = joined [plain l | l <- s.sentences]} | s <- sb.scenes] sb
+ where
+  plain l = Line{voice = l.voice, text = plainSpoken l.text, step = l.step, refs = l.refs, pause = l.pause}
+  joined (l : rest@(next : _))
+    | "，" `T.isSuffixOf` l.text, l.voice == next.voice = Line{voice = l.voice, text = l.text, step = l.step, refs = l.refs, pause = Just (fromMaybe 0 l.pause)} : joined rest
+    | otherwise = l : joined rest
+  joined ls = ls
 
 -- | 播音稿里不该有的印刷用语与转述套话（真真的 check-speech 之外，本报的要求）。
 broadcastProblems :: Text -> [Text]
