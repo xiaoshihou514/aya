@@ -249,6 +249,9 @@ data VideoConfig = VideoConfig
   -- ^ 做哪些节目：@briefing@（新闻简报）、@deep@（深度报告）。
   , zhenzhen :: FilePath
   -- ^ 真真仓库（本机），相对于当前目录。
+  , remoteEnv :: Maybe FilePath
+  -- ^ aya 自己的远程设置文件（换掉真真的 @~/.config/zhenzhen/remote.env@），里面的工作目录归 aya 独占，
+  -- 出完片就清空。不写时用真真的设置与目录，不清。
   , remoteDir :: Text
   -- ^ 远程工作目录（真真的 @$ZZ_HOME@）下放每期素材与成片的目录，每期再按日期分开。
   , remoteConcurrency :: Int

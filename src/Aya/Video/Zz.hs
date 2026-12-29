@@ -6,7 +6,11 @@
 
 * 'call' 运行一个命令；'batch' 在一次登录里依次运行几个命令（播音稿检查一次几十句，逐句登录太慢）；
 * 'push' 把本机文件传到远程工作目录，'fetch' 取回；
-* 'render' 出片，把 @zz@ 的进度逐行写进日志。
+* 'render' 出片，把 @zz@ 的进度逐行写进日志；
+* 'checkIn' 开工前确认远程目录写得进去，'cleanUp' 用完删掉。
+
+远程目录默认是真真的；配了 @remote_env@ 时用那份设置里的（经环境变量 @ZZ_REMOTE_ENV@ 交给 @scripts/remote@），
+那是 aya 独占的目录，只有这时、并且目录里有标记文件 @.aya-owned@ 才会删东西。
 
 同时发起的连接数有上限（经跳板机，连接太多会被拒）。登录失败（ssh 的退出码 255）时隔几秒重试。
 -}
@@ -18,6 +22,8 @@ module Aya.Video.Zz (
   push,
   fetch,
   render,
+  checkIn,
+  cleanUp,
   remote,
   quoted,
   isOk,
@@ -43,6 +49,8 @@ import Data.Scientific (toRealFloat)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8Lenient, encodeUtf8)
+import System.Directory (getHomeDirectory)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO (Handle, hClose, hIsEOF, hSetBinaryMode)
@@ -51,6 +59,10 @@ import System.Process
 data Zz = Zz
   { script :: FilePath
   -- ^ 真真仓库的 @scripts/remote@。
+  , settings :: Maybe FilePath
+  -- ^ aya 自己的远程设置（@ZZ_REMOTE_ENV@）；没有时用真真的，远程目录与真真共用。
+  , root :: Text
+  -- ^ 放各期的目录，例如 @runs/aya@。
   , base :: Text
   -- ^ 本期在远程工作目录下的相对路径，例如 @runs/aya/2026-12-16@。
   , gate :: QSem
@@ -58,16 +70,24 @@ data Zz = Zz
   }
 
 -- | @key@ 是本期的目录名（日期）。
-newZz :: Log -> FilePath -> Text -> Int -> Text -> IO Zz
-newZz logger zhenzhen remoteDir concurrency key = do
+newZz :: Log -> FilePath -> Maybe FilePath -> Text -> Int -> Text -> IO Zz
+newZz logger zhenzhen remoteEnv remoteDir concurrency key = do
   gate <- newQSem (max 1 concurrency)
+  settings <- traverse expandHome remoteEnv
+  let root = T.dropWhileEnd (== '/') remoteDir
   pure
     Zz
       { script = zhenzhen </> "scripts" </> "remote"
-      , base = T.dropWhileEnd (== '/') remoteDir <> "/" <> key
+      , settings
+      , root
+      , base = root <> "/" <> key
       , gate
       , logger = within "真真" logger
       }
+ where
+  expandHome = \case
+    '~' : '/' : rest -> (</> rest) <$> getHomeDirectory
+    path -> pure path
 
 -- | 运行一个命令。返回 @zz@ 的结果（其中 @ok@ 可能为假）；没有拿到 JSON 时返回原因。
 call :: Zz -> Text -> Value -> IO (Either Text Value)
@@ -123,6 +143,43 @@ render zz label request = do
   (code, out, err) <- remote zz "zz render" (BL.toStrict (encode request)) (Just (say progress))
   pure (decodeResult "render" code out err)
 
+{- | 开工前：试写 8 MB，写不进去（多半是共享盘满了）就返回原因，免得撰稿半小时后才发现出不了片。
+目录是 aya 独占的时，顺手删掉别的日期里 20 小时没有动过的（没出成片而留下来备补做的）。
+-}
+checkIn :: Zz -> IO (Either Text ())
+checkIn zz = do
+  (code, _, err) <- remote zz (prune <> "dd if=/dev/zero of=.write-test bs=1M count=8 conv=fsync status=none; code=$?; rm -f .write-test; exit $code") "" Nothing
+  pure case code of
+    ExitSuccess -> Right ()
+    ExitFailure _ -> Left (tailText err)
+ where
+  prune = case zz.settings of
+    Nothing -> ""
+    Just _ ->
+      owned <> "for d in \"$ZZ_HOME\"/" <> quoted zz.root <> "/*/; do "
+        <> "[ \"$d\" -ef . ] || [ -n \"$(find \"$d\" -mmin -1200 -print -quit)\" ] || rm -rf -- \"$d\"; done; fi; "
+
+{- | 片子取回以后删掉本期的远程目录；没有别的期留在那里时，连缓存（图片、片段、配音）一起删。
+只删 aya 独占的目录：与真真共用时什么也不做，返回假。
+-}
+cleanUp :: Zz -> IO (Either Text Bool)
+cleanUp zz = case zz.settings of
+  Nothing -> pure (Right False)
+  Just _ -> do
+    (code, _, err) <- remote zz command "" Nothing
+    pure case code of
+      ExitSuccess -> Right True
+      ExitFailure _ -> Left (tailText err)
+ where
+  command =
+    owned <> "cd \"$ZZ_HOME\" && rm -rf -- " <> quoted zz.base
+      <> " && find " <> quoted zz.root <> " -mindepth 1 -maxdepth 1 -type d -empty -delete"
+      <> " && { [ -n \"$(ls -A " <> quoted zz.root <> ")\" ] || find cache -mindepth 1 -delete; }; else echo '目录里没有标记文件 .aya-owned，不删' >&2; exit 3; fi"
+
+-- | 只在有标记文件的目录里删东西：设置写错、指到与真真共用的目录时，不会把别人的素材删掉。
+owned :: Text
+owned = "if [ -e \"$ZZ_HOME/.aya-owned\" ]; then "
+
 --------------------------------------------------------------------------------
 -- 结果
 --------------------------------------------------------------------------------
@@ -164,7 +221,8 @@ remote :: Zz -> Text -> BS.ByteString -> Maybe (Text -> IO ()) -> IO (ExitCode, 
 remote zz command input onLine = attempt (2 :: Int)
  where
   directory = "\"$ZZ_HOME\"/" <> quoted zz.base
-  line = "mkdir -p " <> directory <> " && cd " <> directory <> " && " <> command
+  -- 命令放进花括号：里面有分号时，目录建不成或进不去也不会在别的目录里接着跑。
+  line = "mkdir -p " <> directory <> " && cd " <> directory <> " && { " <> command <> "\n}"
   attempt retries = do
     result@(code, _, err) <- runScript zz ["sh", T.unpack line] input onLine
     case code of
@@ -178,16 +236,18 @@ remote zz command input onLine = attempt (2 :: Int)
 runScript :: Zz -> [String] -> BS.ByteString -> Maybe (Text -> IO ()) -> IO (ExitCode, BS.ByteString, Text)
 runScript zz arguments input onLine =
   bracket_ (waitQSem zz.gate) (signalQSem zz.gate) do
-    outcome <- try (runBytes zz.script arguments input onLine)
+    outcome <- try (runBytes zz.settings zz.script arguments input onLine)
     pure case outcome of
       Right result -> result
       Left (problem :: SomeException) -> (ExitFailure 127, "", "运行 " <> T.pack zz.script <> " 失败：" <> tshow problem)
 
 -- | 运行一个程序：写入标准输入，读回标准输出（字节）与标准错误（逐行）。调用方被打断时结束子进程。
-runBytes :: FilePath -> [String] -> BS.ByteString -> Maybe (Text -> IO ()) -> IO (ExitCode, BS.ByteString, Text)
-runBytes executable arguments input onLine = do
+runBytes :: Maybe FilePath -> FilePath -> [String] -> BS.ByteString -> Maybe (Text -> IO ()) -> IO (ExitCode, BS.ByteString, Text)
+runBytes settings executable arguments input onLine = do
+  inherited <- getEnvironment
+  let environment = (\path -> ("ZZ_REMOTE_ENV", path) : filter ((/= "ZZ_REMOTE_ENV") . fst) inherited) <$> settings
   (Just hin, Just hout, Just herr, handle) <-
-    createProcess (proc executable arguments){std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
+    createProcess (proc executable arguments){env = environment, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
   mapM_ (`hSetBinaryMode` True) [hin, hout, herr]
   ( withAsync (try @SomeException (BS.hPut hin input) >> try @SomeException (hClose hin)) \writer ->
       withAsync (BS.hGetContents hout) \reader ->

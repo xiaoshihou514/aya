@@ -51,6 +51,8 @@ data VideoOptions = VideoOptions
   -- ^ 只做这些节目；空时按配置。
   , draft :: Bool
   -- ^ 草稿：不真的配音（静音或 espeak），只看画面与时长。
+  , keepRemote :: Bool
+  -- ^ 出完片不清远程工作目录。
   , noRender :: Bool
   -- ^ 只写分镜，不出片。
   , reuseStoryboard :: Bool
@@ -69,10 +71,12 @@ data Outcome = Outcome
   , reports :: [StepReport]
   }
 
+{- | 做视频。远程目录写不进去就不开工；全部出片后清掉远程目录（草稿、只写分镜与 @--keep@ 的不清，后面还要用）。
+有节目没出成时留着素材，好用 @--rerender@ 补做，下一期开工时再清。
+-}
 runVideo :: Env -> FilePath -> VideoOptions -> IO Bool
 runVideo env directory options = do
-  let cfg = env.config.video
-      logger = within "视频" env.logger
+  let logger = within "视频" env.logger
   scripted <- forM options.script \path -> do
     board <- either (\why -> fail ("读不了分镜 " <> path <> "：" <> why)) pure =<< eitherDecodeFileStrict path
     case board of
@@ -83,49 +87,63 @@ runVideo env directory options = do
         Nothing -> if null options.only then cfg.programs else [p | p <- options.only, p `elem` ["briefing", "deep"]]
   edition :: Edition <- either fail pure =<< eitherDecodeFileStrict (directory </> "edition.json")
   let key = T.pack (show edition.day)
-  zz <- Zz.newZz env.logger cfg.zhenzhen cfg.remoteDir cfg.remoteConcurrency key
+  zz <- Zz.newZz env.logger cfg.zhenzhen cfg.remoteEnv cfg.remoteDir cfg.remoteConcurrency key
   say logger ("远程工作目录：$ZZ_HOME/" <> cfg.remoteDir <> "/" <> key <> "；节目：" <> T.intercalate "、" programs)
-  -- 素材：配图与头版。
-  frontPage <- prepareAssets env zz directory
-  catalog <- Zz.call zz "catalog" (object ["format" .= ("markdown" :: Text)])
-  schema <- Zz.call zz "schema" (object [])
-  guide <- readGuide env
-  case (catalog, schema) of
-    (Right c, Right s) | Just markdown <- Zz.textField "markdown" c -> do
-      let tools = toolTable s
-      renderLock <- newMVar ()
-      outcomes <- forConcurrently programs \program -> do
-        result <- try (runProgram env zz directory options (snd <$> scripted) edition markdown tools guide frontPage renderLock program)
-        case result of
-          Right outcome -> pure outcome
-          Left (problem :: SomeException) -> do
-            alert logger (program <> " 没有做成：" <> T.pack (displayException problem))
-            pure Outcome{program, rendered = False, summary = KeyMap.fromList ["error" .= T.pack (displayException problem)], reports = []}
-      -- 只做了一部分节目时，保留记录里其他节目的部分。
-      (keptPrograms, keptReports) <- previousRecord (directory </> "step.video.json") programs
-      writeJson
-        (directory </> "step.video.json")
-        ( object
-            [ "programs" .= (keptPrograms <> [Object (KeyMap.insert "program" (String o.program) o.summary) | o <- outcomes])
-            , "reports" .= (keptReports <> map toJSON (concatMap (.reports) outcomes))
-            ]
-        )
-      let failed = [o.program | o <- outcomes, not o.rendered, not options.noRender, not (skipped o)]
-      unless (null failed) (alert logger ("没有出片的节目：" <> T.intercalate "、" failed))
-      pure (null failed)
-    _ -> do
-      -- zz 答了 ok 为假（例如远程的 zz 与配置对不上）时，把它的问题写出来，不留空白的原因。
-      let why = \case
-            Left problem -> [problem]
-            Right v
-              | Zz.isOk v -> []
-              | otherwise -> case Zz.problemsOf v of
-                  [] -> ["zz 答了失败，没有说明"]
-                  ps -> ps
-          reasons = concatMap why [catalog, schema]
-      alert logger ("取不到真真的模板目录或工具说明：" <> (if null reasons then "结果里没有模板目录" else T.intercalate "；" reasons))
+  Zz.checkIn zz >>= \case
+    Left why -> do
+      alert logger ("远程工作目录写不进去，不做视频（多半是共享盘满了）：" <> why)
       pure False
+    Right () -> do
+      ok <- produce zz logger scripted programs edition
+      when (ok && not (options.draft || options.noRender || options.keepRemote)) do
+        Zz.cleanUp zz >>= \case
+          Left why -> warn logger ("远程工作目录没有清掉：" <> why)
+          Right True -> say logger "远程工作目录已清掉"
+          Right False -> pure ()
+      pure ok
  where
+  cfg = env.config.video
+  produce zz logger scripted programs edition = do
+    -- 素材：配图与头版。
+    frontPage <- prepareAssets env zz directory
+    catalog <- Zz.call zz "catalog" (object ["format" .= ("markdown" :: Text)])
+    schema <- Zz.call zz "schema" (object [])
+    guide <- readGuide env
+    case (catalog, schema) of
+      (Right c, Right s) | Just markdown <- Zz.textField "markdown" c -> do
+        let tools = toolTable s
+        renderLock <- newMVar ()
+        outcomes <- forConcurrently programs \program -> do
+          result <- try (runProgram env zz directory options (snd <$> scripted) edition markdown tools guide frontPage renderLock program)
+          case result of
+            Right outcome -> pure outcome
+            Left (problem :: SomeException) -> do
+              alert logger (program <> " 没有做成：" <> T.pack (displayException problem))
+              pure Outcome{program, rendered = False, summary = KeyMap.fromList ["error" .= T.pack (displayException problem)], reports = []}
+        -- 只做了一部分节目时，保留记录里其他节目的部分。
+        (keptPrograms, keptReports) <- previousRecord (directory </> "step.video.json") programs
+        writeJson
+          (directory </> "step.video.json")
+          ( object
+              [ "programs" .= (keptPrograms <> [Object (KeyMap.insert "program" (String o.program) o.summary) | o <- outcomes])
+              , "reports" .= (keptReports <> map toJSON (concatMap (.reports) outcomes))
+              ]
+          )
+        let failed = [o.program | o <- outcomes, not o.rendered, not options.noRender, not (skipped o)]
+        unless (null failed) (alert logger ("没有出片的节目：" <> T.intercalate "、" failed))
+        pure (null failed)
+      _ -> do
+        -- zz 答了 ok 为假（例如远程的 zz 与配置对不上）时，把它的问题写出来，不留空白的原因。
+        let why = \case
+              Left problem -> [problem]
+              Right v
+                | Zz.isOk v -> []
+                | otherwise -> case Zz.problemsOf v of
+                    [] -> ["zz 答了失败，没有说明"]
+                    ps -> ps
+            reasons = concatMap why [catalog, schema]
+        alert logger ("取不到真真的模板目录或工具说明：" <> (if null reasons then "结果里没有模板目录" else T.intercalate "；" reasons))
+        pure False
   skipped o = KeyMap.lookup "skipped" o.summary == Just (Bool True)
 
 -- | 上一次的视频记录里，不属于这几个节目的部分。
@@ -502,7 +520,7 @@ featureTrail directory = do
 speechHealth :: Config -> Log -> IO Bool
 speechHealth config logger = do
   let cfg = config.video
-  zz <- Zz.newZz logger cfg.zhenzhen cfg.remoteDir 1 "health"
+  zz <- Zz.newZz logger cfg.zhenzhen cfg.remoteEnv cfg.remoteDir 1 "health"
   let request =
         object $
           ["which" .= ("all" :: Text)]

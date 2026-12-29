@@ -105,6 +105,7 @@ cabal run aya -- video $D                                 # 用这一期做两�
 cabal run aya -- video $D --only briefing --draft         # 只做简报，草稿：不真的配音、低分辨率，看画面与时长
 cabal run aya -- video $D --no-render                     # 只写分镜（video/<节目>/storyboard.json）
 cabal run aya -- video $D --rerender                      # 不调用模型，用已有的分镜重新出片（例如草稿看过以后）
+cabal run aya -- video $D --keep                          # 出完片不清远程的素材，之后还能 --rerender
 cabal run aya -- video $D --rerender --proof              # 同上，出片前先看图校对（只调用看图的模型）
 cabal run aya -- video $D --script $D/video/deep/storyboard.json   # 不调用模型，按给定的分镜出片
 cabal run aya -- smoke --speech                           # 检查视频的配音：主配音与后备配音各真的合成一句
@@ -127,7 +128,11 @@ cabal run aya -- smoke --speech                           # 检查视频的配�
 
 图要过两道**看图**（`src/Aya/Video/Proof.hs`）。撰稿原本只看得到图的尺寸、署名与网页给的说明，看不到图里是什么（维基共享资源按“中国外交部记者会”检索，排在前面的常是台湾当局的记者会；新闻网页的分享图常压着别家电视台的台标）。所以撰稿之前先**预审**：程序找好的候选配图（简报每条稿件的图、深度报告的图库与深度报道的配图）逐张交给能看图的模型（`[[llm.proxies]]` 里写了 `images = true` 的模型，先主模型后备用模型），只查出版规范，不能播的不交给撰稿（撰稿再找图时也不列出），能播的在说明后面写上“图里是：……”，撰稿据此挑图。两个节目定稿之后、出片之前再**校对**：分镜里用到的每张照片连同用到它的每个画面的字幕、地点与配音再看一遍，预审判为不能播的直接去掉。不合出版规范的（“中华民国”旗帜与徽记、台湾当局官方场面、分裂标语、地图、血腥画面、其他电视台的台标等）全片去掉；图文不符的（人、地点或事件对不上）只从那个画面去掉。照片画面没有图了按步拆成主持卡。缩略图在 `video/<节目>/screen/`、`video/<节目>/proof/`，校对结论写进 `video/<节目>/proof.json`。没有能看图的模型时跳过并在日志里警告。用现成的分镜重新出片时默认不看图，加 `--proof` 补做。
 
-画面模板、模板字段的上限、配音（音色、语速、读法词典）、出处检查与成片检查都在真真里，aya 只经它的 `scripts/remote` 调用远程机器上的 `zz`（JSON 进、JSON 出），远程机器的设置在 `~/.config/zhenzhen/remote.env`，不进本仓库。每期的素材与成片放在远程的 `$ZZ_HOME/<remote_dir>/<日期>/`，做完取回出版目录。画面风格按节目分：简报用真真的“晨报明快”（`[video.briefing] look = "brief"`），深度报告用“夜读纪录”（`[video.deep] look = "documentary"`，深一些的纸、黑底字幕条、胶片颗粒）；`[video] look` 是两个节目共用的默认值，也可以写 `flat`、`diorama`、`editorial`。默认在远程机器上用处理器配音；要用实验室的 GPU，把 `speech_backend` 改成 `command`，`speech_command` 写真真的 `examples/speech-ssh.sh` 与主机别名。
+画面模板、模板字段的上限、配音（音色、语速、读法词典）、出处检查与成片检查都在真真里，aya 只经它的 `scripts/remote` 调用远程机器上的 `zz`（JSON 进、JSON 出），远程机器的设置在 `~/.config/zhenzhen/remote.env`，不进本仓库。每期的素材与成片放在远程的 `$ZZ_HOME/<remote_dir>/<日期>/`，做完取回出版目录。
+
+**远程工作目录。** `/vol/bitbucket` 是全系共用的盘，常满，满了就出不了片。`[video] remote_env` 给 aya 另指一份远程设置（环境变量 `ZZ_REMOTE_ENV`，先 `source` 真真的那份，再把 `ZZ_DIR` 换成 `/vol/gpudata` 上的目录）。这个目录要在 `gpucluster2` 上用 `ws_allocate <名称> 365` 申请，不能自己建，配额 50 GB，到期前用 `ws_allocate -x` 续；里面 `cache/`、`runs/` 是真目录，`repo`、`tools`、`fonts`、`music`、`depth`、`mapprep`、`racket`、`tts`、`config.json` 是指向真真原工作目录的链接，另放一个空文件 `.aya-owned`，表示归 aya 独占。开工前先试写，写不进去就立刻停下；全部出片并取回后删掉本期目录与缓存，网上找来的图片和实拍也在其中，所以还想 `--rerender` 的要在出片时加 `--keep`。没出成的留着备补做，下一期开工时删掉 20 小时没动过的。没有标记文件的目录一律不删。
+
+画面风格按节目分：简报用真真的“晨报明快”（`[video.briefing] look = "brief"`），深度报告用“夜读纪录”（`[video.deep] look = "documentary"`，深一些的纸、黑底字幕条、胶片颗粒）；`[video] look` 是两个节目共用的默认值，也可以写 `flat`、`diorama`、`editorial`。默认在远程机器上用处理器配音；要用实验室的 GPU，把 `speech_backend` 改成 `command`，`speech_command` 写真真的 `examples/speech-ssh.sh` 与主机别名。
 
 撰稿的写法见 [prompts/播音稿规范.md](prompts/播音稿规范.md)：第一节“讲法”学的是几位做时事解读、国际观察与历史讲述的 B 站作者（开头先抓人，替观众问、再回答，讲因果不堆事实，数字配参照，具体、口语）。智能体交的是“镜头”（模板、数据与逐句配音），程序拼成小分镜交给 `zz` 校验字段与字数、核对出处、逐句查播音稿，不合格的以问题清单退回。真真的质量提示里，日期当数字卡、大事记不到 3 条、各方说法只有一栏、文字卡一步超过 12 秒（只超出半秒以内的只作提醒）、主持卡没有文字或连着几张相同、字幕条写成段落名、同一张图 60 秒内重复、同一种文字卡连用四张以上、有实拍的稿件不以实拍开头、实拍露出外文字幕、实拍镜头停太久，都作为问题退回；小图与照片画面连用只作提醒。照片接照片默认硬切，进入新的一章时程序改成叠化。定稿与出片后把质量提示的条数与节奏指标（非文字画面占比、照片数、最长的连续文字卡段、静止画面占比，以及会动的真实画面占比、实拍占比、纯文字画面占比、画面族数、没有署名的实拍镜头与露出外文字幕的秒数等，没达到目标的写进日志）记进 `step.video.json`，出片后另出一份联络表（每个画面每一步一格）取回到 `video/<节目>/sheet/`，看片之前先过一遍。
 
@@ -218,7 +223,7 @@ systemctl --user disable --now aya.timer      # 停用定时出报
 | `[ideology]` | 编辑部理念：`statement`（办报理念）、`principles`、`priorities`、`avoid`；评论版的 `board`（版名）与 `page`（排在第几版）；本报评论的 `column`、`byline`、`min_chars`、`max_chars`；短评的 `short_commentaries`（篇数，0 表示不写，评论就排在头版底部）、`short_column`、`short_byline`、`short_min_chars`、`short_max_chars`；`editor_notes`（编者按条数）、`rerank_front`（是否重排要闻版）、`search_budget`、`read_budget`（动笔前查背景）、`cliches`（不许出现的车轱辘话，出现就退回）、`model` |
 | `[copyedit]` | 语言编辑：`rules`（改稿要求）、`replace`（固定替换）、`concurrency`、`model` |
 | `style_file`、`template_file` | 写作规范与 Typst 模板 |
-| `[video]` | 视频：`programs`（`briefing`、`deep`）、`zhenzhen`（真真仓库，相对于本仓库）、`remote_dir`（远程工作目录下放每期素材与成片的目录）、`remote_concurrency`（同时登录远程机器的连接数）、`style_file`（播音稿规范）、`speech_backend`（`local` 或 `command`）、`speech_command`、`look`（两个节目共用的画面风格：`flat`、`diorama`、`brief`、`documentary`、`editorial`，写进分镜，重新出片时也用它；节目自己写了的优先）、`model`、`thinking_level` |
+| `[video]` | 视频：`programs`（`briefing`、`deep`）、`zhenzhen`（真真仓库，相对于本仓库）、`remote_env`（aya 自己的远程设置，见上文“远程工作目录”；不写时与真真共用目录，不清理）、`remote_dir`（远程工作目录下放每期素材与成片的目录）、`remote_concurrency`（同时登录远程机器的连接数）、`style_file`（播音稿规范）、`speech_backend`（`local` 或 `command`）、`speech_command`、`look`（两个节目共用的画面风格：`flat`、`diorama`、`brief`、`documentary`、`editorial`，写进分镜，重新出片时也用它；节目自己写了的优先）、`model`、`thinking_level` |
 | `[video.briefing]` | 新闻简报：`program`（节目名）、`target_minutes`、`tolerance`、`max_scene_seconds`（一个画面每一步的配音上限：照片停七八秒就换，默认 8；文字卡一步超过 12 秒算静止画面）、`image_budget`（撰稿另找图的次数）、`commons_images`（编导的每个检索词从维基共享资源取几张资料照片，0 不用）、`footage_clips`（每条稿件最多取几段实拍，含维基共享资源的资料画面，0 不用）、`look`（这个节目的画面风格）、`max_turns`、`timeout_minutes`、`model` |
 | `[video.deep]` | 深度报告：同上，另有 `outline_search_budget`、`outline_read_budget`（总编导）、`search_budget`、`read_budget`、`image_budget`、`chart_budget`、`preview_budget`（每部分的撰稿）、`commons_images`（每个检索词从维基共享资源取几张照片，0 不用）、`footage_clips`（全片最多取几段新闻实拍；没分到的部分另找一段资料画面）、`look`、`fact_check`（逐句核查） |
 

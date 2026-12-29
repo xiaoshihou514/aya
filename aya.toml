@@ -404,6 +404,9 @@ replace = [
 [video]
 programs = ["briefing", "deep"]      # briefing：新闻简报；deep：深度报告（当期没有深度报道时跳过）
 zhenzhen = "../zhenzhen"             # 真真仓库，相对于本仓库
+# aya 自己的远程设置：机器与密钥照用真真的，只把工作目录换到 /vol/gpudata（/vol/bitbucket 常满）。
+# 这个目录归 aya 独占，出完片就清空；去掉这一行就回到真真的工作目录，不清。
+remote_env = "~/.config/aya/remote.env"
 remote_dir = "runs/aya"              # 远程工作目录（$ZZ_HOME）下放素材与成片的目录，每期按日期分开
 remote_concurrency = 4               # 同时向远程机器发起的连接数上限（经跳板机，太多会被拒）
 style_file = "prompts/播音稿规范.md"

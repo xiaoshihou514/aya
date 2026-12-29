@@ -105,6 +105,7 @@ parser =
     VideoOptions
       <$> many (strOption (long "only" <> long "program" <> metavar "节目" <> help "只做这些节目（可重复）：briefing（新闻简报）、deep（深度报告）"))
       <*> switch (long "draft" <> help "草稿：不真的配音、低分辨率，只看画面与时长")
+      <*> switch (long "keep" <> help "出完片不清远程工作目录，留着素材好用 --rerender 重新出片")
       <*> switch (long "no-render" <> help "只写分镜（video/<节目>/storyboard.json），不出片")
       <*> switch (long "rerender" <> help "不调用模型：用 video/<节目>/storyboard.json 重新出片")
       <*> optional (strOption (long "script" <> metavar "文件" <> help "不调用模型：按这份分镜出片（节目由分镜的 id 决定）"))
