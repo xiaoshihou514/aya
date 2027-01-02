@@ -311,6 +311,12 @@ number x = if x == fromIntegral (round x :: Int) then tshow (round x :: Int) els
 digitRuns :: Text -> [Text]
 digitRuns t = filter (T.any isDigit) (T.split (\c -> not (isDigit c || c == '.')) t)
 
+{- | 排稿时按多少秒算。排稿用的是真真按字数估的时长，真配音出来只有它的九成半上下
+（2026 年底四期深度报告与简报都在 0.94 到 0.95 之间），所以计划要多排一点，成片才落在目标附近。
+-}
+plannedSeconds :: DeepConfig -> Double
+plannedSeconds cfg = cfg.targetMinutes * 60 / 0.945
+
 -- | 一步的配音最多几个字：按每秒约 3.7 字留点余量，估计的秒数超过 12 秒文字卡就算静止。
 stepChars :: DeepConfig -> Int
 stepChars cfg = floor (cfg.maxSceneSeconds * 3.7)
@@ -368,7 +374,7 @@ outlineSystem env =
     , "3. 每部分至少指定两份材料（materials 写材料编号）。材料不够时先用 search_news、search_wikipedia 检索、用 read_page 细读，读到的网页会登记为新材料；尤其是背景部分，可以多读维基百科的相关条目（政党、选举、历史事件、人物）。"
     , "4. 画面（visuals）：电视靠画面说话，画面以照片与实拍为主（story、footage、montage、collage、satellite），文字卡只是退路，每个部分至少要有两个照片或图表画面。至少一个部分有大事记（collage 剪报拼贴或 timeline），“背景”部分一定要有；至少一个部分有图表或数字卡（chart、figures，要有可靠的数据）；有分量的原话用 quote，各方说法用 voices。地图 map 与关系图 diagram 是点缀，不能挤掉照片：全片写了 map 的部分不超过 3 个，写了 diagram 的不超过 2 个，只给非看图不能明白的地方；同一片地区的地图不要在几个部分里重复。"
     , "   image_queries：每部分写 2 到 3 个到维基共享资源（Wikimedia Commons）找照片的检索词，用英文或当地文字，写具体的地方、设施、人物或场景（例如“Toktogul Dam”“Bishkek thermal power plant”“Shavkat Mirziyoyev”），不要写抽象的概念；除了主体，也写一两个地点与场景（街道、河流、港口、市场、旧照片，例如“Mae Sai border bridge”“Shan State village”），给背景与过渡句配画面；讲历史的部分可以检索历史照片（例如“Burma 1947 Panglong Conference”）。程序按它找照片分给这一部分。不要找地图。不要检索中国的机构、会议与官员（例如“中国外交部记者会”）：维基共享资源上同名的照片多是台湾当局的，中方的画面用本报配图与材料网页里的图。"
-    , "5. 各部分秒数合计约 " <> tshow (round (cfg.targetMinutes * 60 - fixedSeconds 5) :: Int) <> " 秒（全片 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，减去片头、冷开场、章节卡、结尾等约 " <> tshow (round (fixedSeconds 5) :: Int) <> " 秒），每部分 120 到 300 秒。时间多花在把要点讲透上，不要拿更多事实去填；配图少、只能靠大事记与图表撑画面的部分（常常是“背景”）不要超过 240 秒，宁可拆成两部分。"
+    , "5. 各部分秒数合计约 " <> tshow (round (plannedSeconds cfg - fixedSeconds 5) :: Int) <> " 秒（全片 " <> tshow (round (plannedSeconds cfg) :: Int) <> " 秒，减去片头、冷开场、章节卡、结尾等约 " <> tshow (round (fixedSeconds 5) :: Int) <> " 秒），每部分 120 到 300 秒。时间多花在把要点讲透上，不要拿更多事实去填；配图少、只能靠大事记与图表撑画面的部分（常常是“背景”）不要超过 240 秒，宁可拆成两部分。"
     , "6. cold_open 写冷开场讲哪一件具体的事、怎样带出线索（thread）；ending 写结尾怎样回答全片的问题（spine.answer）、落回线索（不加新事实）。"
     , "最后调用一次 submit_outline 交稿；没有通过检查时按问题清单改正后重交。"
     ]
@@ -466,9 +472,9 @@ outlineProblems env texts o =
   cfg = env.config.video.deep
   n = length o.parts
   total = sum (map (.seconds) o.parts)
-  budget = cfg.targetMinutes * 60 - fixedSeconds n
-  low = budget - 0.05 * cfg.targetMinutes * 60
-  high = budget + 0.05 * cfg.targetMinutes * 60
+  budget = plannedSeconds cfg - fixedSeconds n
+  low = budget - 0.05 * plannedSeconds cfg
+  high = budget + 0.05 * plannedSeconds cfg
   background = [p | p <- o.parts, p.kind == "背景"]
   backgroundSeconds = sum (map (.seconds) background)
   allVisuals = concatMap (.visuals) o.parts
@@ -479,7 +485,7 @@ fallbackOutline env desk feature = do
   ms <- readIORef desk.materials
   let chapters = take 6 feature.chapters
       weights = [fromIntegral (max 200 (sum (map T.length c.paragraphs))) | c <- chapters]
-      budget = env.config.video.deep.targetMinutes * 60 - fixedSeconds (length chapters)
+      budget = plannedSeconds env.config.video.deep - fixedSeconds (length chapters)
       seconds = [max 120 (min 360 (budget * w / sum weights)) | w <- weights]
       others = take 3 [m.materialId | m <- ms, m.materialId /= "F1"]
       kindOf k
@@ -941,7 +947,7 @@ editSystem env studio =
     , "3. ending：结尾，3 到 6 句、约 30 秒：用平常的话把结论说出来（见下面），讲清楚事情现在停在哪里、下一件定下来的事是什么，说完就收；不用问句，不写对仗的句子和警句，不展望，不呼吁，不加新的事实与数字，不把各部分逐一复述一遍。每句另写 point：这句的要点（不超过 20 字），结尾的画面上逐张显示，每张不同。ending_images 写 1 到 2 张图，结尾开头的几句配这几张照片（例如回到冷开场的画面），免得片尾全是文字卡；要选与上次出现相隔一分钟以上的图。"
     , "4. delete：各部分之间重复的画面，以及离主线太远、删了不影响回答全片问题的枝节画面（写画面编号）；重复的删掉后面的那个，背景交代重复的保留第一次。"
     , "5. rewrites：改顺衔接，改掉前后矛盾的说法，把读起来像书面总结、设问、警句的地方改成平常的叙述，补上第一次出现时缺的交代（例如政党、机构是什么）、把堆砌的数字改成观众听得懂的说法。写画面编号、第几句（从 1 数）与改后的整句；改写不能加入原句没有的数字。"
-    , "冷开场与结尾的句子同样写 refs（材料编号）。全片时长目标 " <> tshow (round (cfg.targetMinutes * 60) :: Int) <> " 秒，误差不超过 7%：太长就多删重复，太短就少删。"
+    , "冷开场与结尾的句子同样写 refs（材料编号）。全片时长目标 " <> tshow (round (plannedSeconds cfg) :: Int) <> " 秒，误差不超过 7%：太长就多删重复，太短就少删。"
     , "按后面附的播音稿规范写，尤其是第一节“讲法”。冒号、破折号与规范里列出的禁用句式一处都不许有。一步放不下的长句在逗号处分成两条，前一条以逗号结尾。最后调用一次 submit_edit 交稿；没有通过检查时改正后重交。"
     ]
       <> policyLines env.config
@@ -1041,7 +1047,7 @@ editTool env desk outline written slot =
             whole <- validateBoard desk.studio board
             let partSeconds = sum [estimate l.text | (_, _, scenes) <- edited.bodies, s <- scenes, s.sceneId `notElem` map (.sceneId) newScenes, l <- s.sentences]
                 total = fromMaybe (partSeconds + sceneSeconds checked newScenes + 16) whole.estimated
-                target = cfg.targetMinutes * 60
+                target = plannedSeconds cfg
                 -- 与先后有关的质量提示（重复用图、同一模板连用）：只交了新画面时前后不是成片里的样子（几张章节卡
                 -- 连在一起，冷开场与结尾隔着整部片子），按整部分镜的提示算。
                 partial = [hintLine h | h <- checked.returnedLint, h.code `elem` positionalHints]
