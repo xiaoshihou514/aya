@@ -868,17 +868,22 @@ checkScenes studio maxScene strict scenes = do
       allLines = [(s.sceneId, j, l) | s <- scenes, (j, l) <- zip [1 :: Int ..] s.sentences]
       -- 人物卡、对比与关系图上的数字：真真查整部分镜时不看这几个字段，这里逐条送去查。
       claims = [(s.sceneId, t, rs) | s <- scenes, let rs = nub (concatMap (.refs) s.sentences), t <- cardClaims s]
+      -- 关系图的格子随节点数变窄，字数不超上限也可能放不下，成片检查会因此不合格：先画一遍看看。
+      diagrams = [s | s <- scenes, s.template == "diagram"]
       checkClaims = not (null claims) && not (Map.null wanted)
       requests =
         [("validate", object ["storyboard" .= board]), ("validate", object ["storyboard" .= bare])]
           <> [("evidence", object ["storyboard" .= board, "sources" .= wanted]) | not (Map.null wanted)]
           <> [("evidence", object ["items" .= [object ["kind" .= ("sentence" :: Text), "text" .= t, "refs" .= rs] | (_, t, rs) <- claims], "sources" .= wanted]) | checkClaims]
           <> [("check-speech", object ["text" .= l.text, "voice" .= l.voice]) | (_, _, l) <- allLines]
+          <> [("preview", object ["template" .= s.template, "data" .= s.payload, "steps" .= s.steps]) | s <- diagrams]
   replies <- Zz.batch studio.zz requests
   let (validated, rest0) = splitAt 1 replies
       (bareValidated, rest) = splitAt 1 rest0
       (evidenced, rest1) = if Map.null wanted then ([], rest) else splitAt 1 rest
-      (claimed, speeches) = if checkClaims then splitAt 1 rest1 else ([], rest1)
+      (claimed, rest2) = if checkClaims then splitAt 1 rest1 else ([], rest1)
+      (speeches, previews) = splitAt (length allLines) rest2
+      clipped = [ "画面 " <> s.sceneId <> " 的文字放不下，会被截断：" <> T.intercalate "、" (nub (listOf "overflow" v)) <> "。请写短" | (s, Right v) <- zip diagrams previews, fieldOf "overflowed" v == Just (Bool True) ]
       ids = "_open" : map (.sceneId) scenes <> ["_end"]
       located = relocate ids
       validateProblems = case validated of
@@ -944,7 +949,7 @@ checkScenes studio maxScene strict scenes = do
         _ -> ""
   pure
     Checked
-      { problems = nub (refProblems <> validateProblems <> evidenceFailure <> evidenceProblems <> claimProblems <> speechProblems <> [hintText h | h <- lint, returned h] <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences] <> concatMap narrationProblems scenes)
+      { problems = nub (refProblems <> validateProblems <> clipped <> evidenceFailure <> evidenceProblems <> claimProblems <> speechProblems <> [hintText h | h <- lint, returned h] <> concatMap broadcastProblems [l.text | s <- scenes, l <- s.sentences] <> concatMap narrationProblems scenes)
       , doubts
       , seconds
       , warnings = warnings <> [hintText h | h <- lint, not (returned h)]
