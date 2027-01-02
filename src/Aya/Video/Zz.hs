@@ -18,6 +18,7 @@ module Aya.Video.Zz (
   Zz (..),
   newZz,
   call,
+  callWithin,
   batch,
   push,
   fetch,
@@ -94,6 +95,16 @@ call :: Zz -> Text -> Value -> IO (Either Text Value)
 call zz command request = do
   (code, out, err) <- remote zz ("zz " <> command) (BL.toStrict (encode request)) Nothing
   pure (decodeResult command code out err)
+
+{- | 同 'call'，超过这么多秒就在远程整组结束（连同它起的下载程序）。取片要用：对方传到一半不再发数据时，
+下载会一直挂着，占着一个连接名额，整批稿件跟着等；光结束本机这一头，远程的下载也不会停。
+-}
+callWithin :: Int -> Zz -> Text -> Value -> IO (Either Text Value)
+callWithin seconds zz command request = do
+  (code, out, err) <- remote zz ("timeout -k 10 " <> tshow seconds <> " zz " <> command) (BL.toStrict (encode request)) Nothing
+  pure case code of
+    ExitFailure n | n `elem` [124, 137] -> Left ("超过 " <> tshow seconds <> " 秒没有做完，不等了")
+    _ -> decodeResult command code out err
 
 -- | 在一次登录里依次运行几个命令，结果与请求一一对应。
 batch :: Zz -> [(Text, Value)] -> IO [Either Text Value]

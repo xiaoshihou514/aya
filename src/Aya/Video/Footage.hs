@@ -155,10 +155,10 @@ fetchOne studio want c = do
             <> ["lang" .= c.lang | not (T.null c.lang)]
             <> (if window then ["start" .= (0 :: Double), "end" .= (240 :: Double)] else [])
       long = maybe False (> 290) c.duration
-  first <- Zz.call studio.zz "fetch-video" (request long)
+  first <- Zz.callWithin 300 studio.zz "fetch-video" (request long)
   -- 不知道时长的长视频会超出上限：只取前四分钟再试一次。
   reply <- case first of
-    Right v | not long, not (Zz.isOk v), any ("start" `T.isInfixOf`) (Zz.problemsOf v) -> Zz.call studio.zz "fetch-video" (request True)
+    Right v | not long, not (Zz.isOk v), any ("start" `T.isInfixOf`) (Zz.problemsOf v) -> Zz.callWithin 300 studio.zz "fetch-video" (request True)
     _ -> pure first
   case reply of
     Left why -> warn studio.logger ("实拍·" <> want.label <> "：取片没有做成（" <> c.url <> "）：" <> why) >> pure Nothing
