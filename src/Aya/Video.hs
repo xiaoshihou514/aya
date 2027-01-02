@@ -91,7 +91,7 @@ runVideo env directory options = do
   say logger ("远程工作目录：$ZZ_HOME/" <> cfg.remoteDir <> "/" <> key <> "；节目：" <> T.intercalate "、" programs)
   Zz.checkIn zz >>= \case
     Left why -> do
-      alert logger ("远程工作目录写不进去，不做视频（多半是共享盘满了）：" <> why)
+      alert logger why
       pure False
     Right () -> do
       ok <- produce zz logger scripted programs edition

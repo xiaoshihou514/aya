@@ -130,7 +130,7 @@ cabal run aya -- smoke --speech                           # 检查视频的配�
 
 画面模板、模板字段的上限、配音（音色、语速、读法词典）、出处检查与成片检查都在真真里，aya 只经它的 `scripts/remote` 调用远程机器上的 `zz`（JSON 进、JSON 出），远程机器的设置在 `~/.config/zhenzhen/remote.env`，不进本仓库。每期的素材与成片放在远程的 `$ZZ_HOME/<remote_dir>/<日期>/`，做完取回出版目录。
 
-**远程工作目录。** `/vol/bitbucket` 是全系共用的盘，常满，满了就出不了片。`[video] remote_env` 给 aya 另指一份远程设置（环境变量 `ZZ_REMOTE_ENV`，先 `source` 真真的那份，再把 `ZZ_DIR` 换成 `/vol/gpudata` 上的目录）。这个目录要在 `gpucluster2` 上用 `ws_allocate <名称> 365` 申请，不能自己建，配额 50 GB，到期前用 `ws_allocate -x` 续；里面 `cache/`、`runs/` 是真目录，`repo`、`tools`、`fonts`、`music`、`depth`、`mapprep`、`racket`、`tts`、`config.json` 是指向真真原工作目录的链接，另放一个空文件 `.aya-owned`，表示归 aya 独占。开工前先试写，写不进去就立刻停下；全部出片并取回后删掉本期目录与缓存，网上找来的图片和实拍也在其中，所以还想 `--rerender` 的要在出片时加 `--keep`。没出成的留着备补做，下一期开工时删掉 20 小时没动过的。没有标记文件的目录一律不删。
+**远程工作目录。** `/vol/bitbucket` 是全系共用的盘，常满，满了就出不了片。`[video] remote_env` 给 aya 另指一份远程设置（环境变量 `ZZ_REMOTE_ENV`，先 `source` 真真的那份，再把 `ZZ_DIR` 换成 `/vol/gpudata` 上的目录）。登录跳板机的密钥要在这里写明（`ZZ_SSH_OPTS` 开头加 `-F`，指向一份给跳板机写了 `IdentityFile` 的 ssh 设置）：`-i` 只管最后一台机器，跳板机靠 `ssh-agent`，电脑重启后代理是空的就登录不上。这个目录要在 `gpucluster2` 上用 `ws_allocate <名称> 365` 申请，不能自己建，配额 50 GB，到期前用 `ws_allocate -x` 续；里面 `cache/`、`runs/` 是真目录，`repo`、`tools`、`fonts`、`music`、`depth`、`mapprep`、`racket`、`tts`、`config.json` 是指向真真原工作目录的链接，另放一个空文件 `.aya-owned`，表示归 aya 独占。开工前先试写，写不进去就立刻停下；全部出片并取回后删掉本期目录与缓存，网上找来的图片和实拍也在其中，所以还想 `--rerender` 的要在出片时加 `--keep`。没出成的留着备补做，下一期开工时删掉 20 小时没动过的。没有标记文件的目录一律不删。
 
 画面风格按节目分：简报用真真的“晨报明快”（`[video.briefing] look = "brief"`），深度报告用“夜读纪录”（`[video.deep] look = "documentary"`，深一些的纸、黑底字幕条、胶片颗粒）；`[video] look` 是两个节目共用的默认值，也可以写 `flat`、`diorama`、`editorial`。默认在远程机器上用处理器配音；要用实验室的 GPU，把 `speech_backend` 改成 `command`，`speech_command` 写真真的 `examples/speech-ssh.sh` 与主机别名。
 

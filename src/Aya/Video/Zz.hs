@@ -143,7 +143,7 @@ render zz label request = do
   (code, out, err) <- remote zz "zz render" (BL.toStrict (encode request)) (Just (say progress))
   pure (decodeResult "render" code out err)
 
-{- | 开工前：试写 8 MB，写不进去（多半是共享盘满了）就返回原因，免得撰稿半小时后才发现出不了片。
+{- | 开工前：试写 8 MB，登录不上或写不进去就返回原因，免得撰稿半小时后才发现出不了片。
 目录是 aya 独占的时，顺手删掉别的日期里 20 小时没有动过的（没出成片而留下来备补做的）。
 -}
 checkIn :: Zz -> IO (Either Text ())
@@ -151,7 +151,9 @@ checkIn zz = do
   (code, _, err) <- remote zz (prune <> "dd if=/dev/zero of=.write-test bs=1M count=8 conv=fsync status=none; code=$?; rm -f .write-test; exit $code") "" Nothing
   pure case code of
     ExitSuccess -> Right ()
-    ExitFailure _ -> Left (tailText err)
+    -- ssh 自己出错（连不上、密钥不认）时退出码是 255。
+    ExitFailure 255 -> Left ("登录不上远程机器，不做视频（检查网络与密钥）：" <> tailText err)
+    ExitFailure _ -> Left ("远程工作目录写不进去，不做视频（多半是共享盘满了）：" <> tailText err)
  where
   prune = case zz.settings of
     Nothing -> ""
