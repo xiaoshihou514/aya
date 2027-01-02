@@ -17,6 +17,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (toLower)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
@@ -30,6 +31,7 @@ import Network.TLS.Extra.Cipher qualified as TLS
 import Network.URI (parseURI, parseURIReference, relativeTo, uriToString)
 import System.IO (hClose)
 import System.Process
+import System.Timeout (timeout)
 
 newtype Http = Http Manager
 
@@ -93,7 +95,8 @@ fetchRaw = fetchRawAs userAgent
 
 fetchRawAs :: BS.ByteString -> Http -> Text -> BS.ByteString -> Maybe Text -> IO (Either Text (Maybe BS.ByteString, BS.ByteString))
 fetchRawAs agent (Http manager) address accept referer = do
-  outcome <- try do
+  -- managerResponseTimeout 只管等响应头；正文传到一半对方不再发数据时会一直等下去，所以整个请求另设总时限。
+  outcome <- try $ fmap (fromMaybe (Left "超过 90 秒没有传完")) $ timeout 90_000_000 do
     request <- parseRequest (T.unpack address)
     let prepared =
           request
